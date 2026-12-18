@@ -164,6 +164,27 @@ def test_transport_error_is_sanitized():
     assert "secret" not in str(exc.value)
 
 
+def test_klines_fetches_public_candles_with_validated_parameters():
+    rows = [[0, "100", "102", "99", "101", "10", 0, "1000", 20, "6", "600", "0"]]
+    session = FakeSession(FakeResponse(rows))
+    client = make_client(session)
+
+    assert client.klines("BTCUSDT", "5m", 30) == rows
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/klines"
+    assert params == {"symbol": "BTCUSDT", "interval": "5m", "limit": 30}
+    assert allow_redirects is False
+
+
+@pytest.mark.parametrize(
+    ("symbol", "interval", "limit"),
+    [("", "5m", 30), ("btcusdt", "5m", 30), ("BTCUSDT", "1m", 30), ("BTCUSDT", "5m", 4)],
+)
+def test_klines_rejects_invalid_parameters(symbol, interval, limit):
+    with pytest.raises(ValueError):
+        make_client().klines(symbol, interval, limit)
+
+
 def test_client_exposes_only_read_methods():
     public_methods = {
         name
@@ -173,6 +194,7 @@ def test_client_exposes_only_read_methods():
     assert public_methods == {
         "account",
         "exchange_info",
+        "klines",
         "open_orders",
         "position_mode",
         "server_time",
