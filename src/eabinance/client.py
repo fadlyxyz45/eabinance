@@ -142,6 +142,10 @@ class BinanceDemoReadOnlyClient:
     def account(self) -> dict[str, Any]:
         return self._get("/fapi/v3/account", signed=True)
 
+    def account_config(self) -> dict[str, Any]:
+        """Read explicit account trading and multi-assets configuration."""
+        return self._get("/fapi/v1/accountConfig", signed=True)
+
     def open_orders(self) -> list[dict[str, Any]]:
         return self._get_list("/fapi/v1/openOrders", signed=True)
 
