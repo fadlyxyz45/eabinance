@@ -7,7 +7,7 @@ from typing import Any
 
 from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, count_open_positions
 from eabinance.client import BinanceDemoReadOnlyClient
-from eabinance.flow import analyze_timeframe_flow, combine_order_flow
+from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
 
 KLINE_LIMIT = 13  # 12 completed candles plus the currently forming candle.
 
@@ -52,6 +52,7 @@ def scan_market(
 
     candidates: list[dict[str, Any]] = []
     rejected = 0
+    invalid_candle_symbols: list[str] = []
     for symbol in symbols:
         m5_rows = client.klines(symbol, "5m", KLINE_LIMIT)
         m15_rows = client.klines(symbol, "15m", KLINE_LIMIT)
@@ -59,8 +60,15 @@ def scan_market(
             rejected += 1
             continue
         # Exclude the current, incomplete candle on both timeframes.
-        m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=min_delta_ratio)
-        m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=min_delta_ratio)
+        try:
+            m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=min_delta_ratio)
+            m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=min_delta_ratio)
+        except InvalidCandleData:
+            # Illiquid/newly listed contracts can return zero-volume candles.
+            # Reject that symbol only; do not abort the entire market scan.
+            rejected += 1
+            invalid_candle_symbols.append(symbol)
+            continue
         signal = combine_order_flow(m5, m15)
         if signal is None:
             rejected += 1
@@ -82,6 +90,7 @@ def scan_market(
         "symbols_scanned": len(symbols),
         "signals_found": len(candidates),
         "signals_rejected_or_unaligned": rejected,
+        "invalid_candle_symbols": invalid_candle_symbols,
         "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "available_slots": slots,
