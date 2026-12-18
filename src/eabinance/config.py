@@ -14,9 +14,23 @@ DEMO_BASE_URL = "https://demo-fapi.binance.com"
 class Settings:
     api_key: str
     api_secret: str
-    base_url: str = DEMO_BASE_URL
     timeout_seconds: float = 10.0
     recv_window_ms: int = 5_000
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise ValueError("Binance Demo API key must not be empty.")
+        if not isinstance(self.api_secret, str) or not self.api_secret.strip():
+            raise ValueError("Binance Demo API secret must not be empty.")
+        if not 0 < self.timeout_seconds <= 60:
+            raise ValueError("timeout_seconds must be greater than 0 and at most 60.")
+        if not 1 <= self.recv_window_ms <= 60_000:
+            raise ValueError("recv_window_ms must be between 1 and 60000.")
+
+    @property
+    def base_url(self) -> str:
+        """Return the fixed Demo endpoint; production URLs cannot be configured."""
+        return DEMO_BASE_URL
 
     @classmethod
     def from_env(cls) -> Settings:
