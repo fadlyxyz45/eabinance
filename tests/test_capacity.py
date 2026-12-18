@@ -1,5 +1,3 @@
-from decimal import Decimal
-
 import pytest
 
 from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, count_open_positions
