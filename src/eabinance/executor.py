@@ -160,12 +160,18 @@ def execute_candidate(
                 f"{symbol} MARKET submission outcome is unknown; manual reconciliation required."
             ) from None
 
-    if entry.get("status") != "FILLED" or Decimal(str(entry.get("executedQty", "0"))) <= 0:
-        raise ExecutionError(f"{symbol} MARKET order did not confirm a complete fill.")
+    order_status = str(entry.get("status", "UNKNOWN")).upper()
+    try:
+        executed_quantity = Decimal(str(entry.get("executedQty", "0")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} MARKET order returned an invalid executed quantity.") from None
+    if not executed_quantity.is_finite() or executed_quantity <= 0:
+        raise ExecutionError(f"{symbol} MARKET order did not confirm any valid fill.")
 
-    executed_quantity = Decimal(str(entry.get("executedQty", "0")))
-    if executed_quantity <= 0:
-        raise ExecutionError(f"{symbol} MARKET order did not confirm any fill.")
+    # Any positive fill must receive protective orders, even if Binance reports
+    # PARTIALLY_FILLED or another terminal status after a partial execution.
+    # Never leave an already-open quantity unprotected merely because the
+    # requested quantity was not completely filled.
 
     fill_price = Decimal(str(entry.get("avgPrice", "0")))
     if fill_price <= 0:
@@ -272,7 +278,12 @@ def execute_candidate(
     return {
         "symbol": symbol,
         "direction": direction,
-        "status": "FILLED_AND_PROTECTED",
+        "status": (
+            "FILLED_AND_PROTECTED"
+            if order_status == "FILLED"
+            else "PARTIALLY_FILLED_AND_PROTECTED"
+        ),
+        "order_status": order_status,
         "order_id": entry.get("orderId"),
         "executed_quantity": str(executed_quantity),
         "average_fill_price": str(fill_price),
