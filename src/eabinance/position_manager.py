@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import os
 import sqlite3
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from contextlib import contextmanager
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -168,9 +168,12 @@ class PositionManager:
         # a substantially higher request weight.
         for symbol in set(stored_states) - set(open_positions):
             for order in client.open_algo_orders(symbol):
-                if order.get("symbol") == symbol and order.get("algoId") is not None:
-                    if order.get("closePosition") is True:
-                        client.cancel_algo_order(symbol=symbol, algo_id=int(order["algoId"]))
+                if (
+                    order.get("symbol") == symbol
+                    and order.get("algoId") is not None
+                    and order.get("closePosition") is True
+                ):
+                    client.cancel_algo_order(symbol=symbol, algo_id=int(order["algoId"]))
             self.store.delete(symbol)
 
         for symbol, row in open_positions.items():
