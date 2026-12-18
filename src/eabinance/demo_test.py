@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import json
 import sys
+from decimal import Decimal
 from typing import Any
 
 import requests
 
-from eabinance.capacity import count_open_positions
+from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
-from eabinance.executor import ExecutionError, execute_candidate
+from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
 
 
 def run_demo_test(client: Any) -> dict[str, Any]:
-    """Place at most one top-ranked Demo candidate on an otherwise clean account."""
+    """Open up to the global three-position limit on a clean Demo account."""
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
     if client.position_mode().get("dualSidePosition") is not False:
         raise ExecutionError("Test requires ONE-WAY position mode.")
@@ -30,96 +31,113 @@ def run_demo_test(client: Any) -> dict[str, Any]:
     positions = account.get("positions")
     if not isinstance(positions, list):
         raise ExecutionError("Account response is missing positions.")
-    if count_open_positions(positions):
-        raise ExecutionError("One-shot test requires zero existing open positions.")
+    if count_open_positions(positions) != 0:
+        raise ExecutionError("Maximum-capacity test requires zero existing open positions.")
     if client.open_orders():
-        raise ExecutionError("One-shot test requires zero existing regular orders.")
+        raise ExecutionError("Maximum-capacity test requires zero existing regular orders.")
     if client.open_algo_orders():
-        raise ExecutionError("One-shot test requires zero existing Algo Orders.")
+        raise ExecutionError("Maximum-capacity test requires zero existing Algo Orders.")
 
-    print("[2/4] Account is clean. Starting full M5/M15 market scan; this can take time.", flush=True)
-    report = scan_market(client)
     print(
-        f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols, "
-        f"{len(report.get('ranked_candidates', []))} candidates.",
+        f"[2/4] Account is clean. Scanning all eligible symbols for up to "
+        f"{MAX_OPEN_POSITIONS} M5/M15 candidates...",
         flush=True,
     )
-    candidates = report.get("ranked_candidates")
+    report = scan_market(client)
+    candidates = report.get("selected_candidates")
     if not isinstance(candidates, list):
-        raise ExecutionError("Market scan did not return a valid ranked candidate list.")
+        raise ExecutionError("Market scan did not return a valid selected candidate list.")
+    candidates = candidates[:MAX_OPEN_POSITIONS]
+    print(
+        f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols; "
+        f"{len(candidates)} candidate slots selected.",
+        flush=True,
+    )
     if not candidates:
         return {
             "environment": "BINANCE USD-M FUTURES DEMO",
             "status": "NO_SIGNAL",
             "order_submitted": False,
             "symbols_scanned": report.get("symbols_scanned"),
+            "open_position_count": 0,
+            "max_open_positions": MAX_OPEN_POSITIONS,
         }
 
-    # Exactly one candidate: the highest-ranked aligned M5/M15 flow signal.
-    print("[4/4] Submitting one eligible Demo MARKET order and attaching protection...", flush=True)
-    execution = execute_candidate(client, candidates[0])
-    symbol = execution["symbol"]
-
-    # Exercise the real runtime manager once immediately after initial protection.
-    trailing = PositionManager().monitor(client)
-    live_position = next(
-        (
-            row for row in client.position_risk()
-            if row.get("symbol") == symbol and float(row.get("positionAmt", "0")) != 0
-        ),
-        None,
+    print(
+        f"[4/4] Executing up to {len(candidates)} Demo MARKET orders sequentially; "
+        "rechecking account capacity before every order...",
+        flush=True,
     )
-    if live_position is None:
-        raise ExecutionError(f"{symbol} position was not visible after the Demo fill.")
+    executions = execute_candidates(client, candidates)
 
-    active_algos = client.open_algo_orders(symbol)
-    confirmed_types = {
-        str(order.get("orderType", order.get("type", ""))).upper()
-        for order in active_algos
-        if order.get("algoStatus", "NEW") == "NEW"
-        and order.get("closePosition") is True
-    }
-    missing = {"STOP_MARKET", "TAKE_PROFIT_MARKET"} - confirmed_types
-    if missing:
+    # Reconcile all fills together. This runs only after the executor has
+    # attached and persisted each position's initial protective stop.
+    active_positions = [
+        row for row in client.position_risk()
+        if Decimal(str(row.get("positionAmt", "0"))) != 0
+    ]
+    if len(active_positions) > MAX_OPEN_POSITIONS:
         raise ExecutionError(
-            f"{symbol} Demo order filled, but protective Algo Orders are not both visible: "
-            f"{sorted(missing)}. The position requires immediate review."
+            f"Account reports {len(active_positions)} open positions, above the "
+            f"configured cap of {MAX_OPEN_POSITIONS}."
         )
 
+    trailing = PositionManager().monitor(client) if active_positions else []
+    verified: list[dict[str, Any]] = []
+    for position in active_positions:
+        symbol = str(position["symbol"])
+        active_algos = client.open_algo_orders(symbol)
+        confirmed_types = {
+            str(order.get("orderType", order.get("type", ""))).upper()
+            for order in active_algos
+            if order.get("algoStatus", "NEW") == "NEW"
+            and order.get("closePosition") is True
+        }
+        missing = {"STOP_MARKET", "TAKE_PROFIT_MARKET"} - confirmed_types
+        if missing:
+            raise ExecutionError(
+                f"{symbol} position is open but protective Algo Orders are missing: "
+                f"{sorted(missing)}. Immediate review is required."
+            )
+        verified.append({
+            "symbol": symbol,
+            "positionAmt": str(position.get("positionAmt")),
+            "protective_orders": ["STOP_MARKET", "TAKE_PROFIT_MARKET"],
+        })
+
+    filled = [
+        item for item in executions
+        if item.get("status") == "FILLED_AND_PROTECTED"
+    ]
     return {
         "environment": "BINANCE USD-M FUTURES DEMO",
-        "status": "DEMO_ORDER_FILLED_AND_PROTECTED",
-        "order_submitted": True,
+        "status": "DEMO_POSITIONS_FILLED_AND_PROTECTED" if filled else "NO_ORDER_EXECUTED",
+        "order_submitted": bool(filled),
         "symbols_scanned": report.get("symbols_scanned"),
-        "selected_candidate": {
-            "symbol": execution["symbol"],
-            "direction": execution["direction"],
-            "score": candidates[0].get("score"),
-        },
-        "execution": execution,
+        "max_open_positions": MAX_OPEN_POSITIONS,
+        "execution_results": executions,
         "position_manager_check": trailing,
-        "protective_orders_confirmed": sorted({"STOP_MARKET", "TAKE_PROFIT_MARKET"}),
-        "open_position_count": count_open_positions(
-            [live_position]
-        ),
+        "verified_open_positions": verified,
+        "open_position_count": len(active_positions),
+        "remaining_position_slots": max(0, MAX_OPEN_POSITIONS - len(active_positions)),
     }
 
 
 def main() -> int:
     try:
-        print("Starting one-shot Binance USD-M Futures DEMO integration test.", flush=True)
+        print("Starting guarded Binance USD-M Futures DEMO capacity test.", flush=True)
         settings = Settings.from_env()
         if not settings.demo_order_execution_enabled:
             raise ValueError(
                 "Set DEMO_ORDER_EXECUTION_ENABLED=true locally to explicitly run "
-                "this one-shot Demo order test."
+                "this Demo capacity test."
             )
         client = BinanceDemoReadOnlyClient(settings)
         result = run_demo_test(client)
         print(json.dumps(result, indent=2), flush=True)
         return 0
     except (ValueError, BinanceAPIError, ExecutionError, requests.RequestException, OSError) as exc:
-        print(f"Demo integration test failed: {exc}", file=sys.stderr)
+        print(f"Demo capacity test failed: {exc}", file=sys.stderr)
         return 1
 
 
