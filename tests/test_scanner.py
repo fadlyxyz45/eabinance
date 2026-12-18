@@ -1,0 +1,70 @@
+from decimal import Decimal
+
+from eabinance.scanner import eligible_usdm_symbols, scan_market
+
+
+def test_eligible_symbols_filters_to_active_usdt_perpetuals():
+    info = {
+        "symbols": [
+            {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "ETHUSDT", "status": "TRADING", "contractType": "CURRENT_QUARTER", "quoteAsset": "USDT"},
+            {"symbol": "BTCUSDC", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDC"},
+            {"symbol": "OLDUSDT", "status": "BREAK", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+        ]
+    }
+    assert eligible_usdm_symbols(info) == ["BTCUSDT"]
+
+
+def make_rows(open_price="100", close_price="101", taker_buy="60"):
+    completed = [
+        [0, open_price, "102", "99", close_price, "100", 0, "0", 10, taker_buy, "0", "0"]
+        for _ in range(12)
+    ]
+    return completed + [[0, "100", "102", "99", "101", "100", 0, "0", 10, "60", "0", "0"]]
+
+
+class FakeClient:
+    def __init__(self, positions=None):
+        self.positions = positions or []
+        self.calls = []
+
+    def exchange_info(self):
+        return {
+            "symbols": [
+                {"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"}
+                for symbol in ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT"]
+            ]
+        }
+
+    def account(self):
+        return {"positions": self.positions}
+
+    def klines(self, symbol, interval, limit):
+        self.calls.append((symbol, interval, limit))
+        return make_rows()
+
+
+def test_scanner_scans_all_pairs_ranks_candidates_and_respects_three_slots():
+    client = FakeClient([{"symbol": "DOGEUSDT", "positionAmt": "1"}])
+    result = scan_market(client)
+    assert result["symbols_scanned"] == 4
+    assert len(client.calls) == 8
+    assert result["open_positions"] == 1
+    assert result["available_slots"] == 2
+    assert len(result["selected_candidates"]) == 2
+    assert result["selected_candidates"][0]["score"] == str(Decimal("0.2"))
+
+
+def test_scanner_does_not_select_candidates_when_three_positions_are_open():
+    client = FakeClient([{"positionAmt": "1"}, {"positionAmt": "-1"}, {"positionAmt": "2"}])
+    result = scan_market(client)
+    assert result["available_slots"] == 0
+    assert result["selected_candidates"] == []
+
+
+def test_scanner_excludes_unfinished_kline_before_analysis():
+    client = FakeClient()
+    result = scan_market(client)
+    assert result["scan_complete"] is True
+    assert result["signals_found"] == 4
