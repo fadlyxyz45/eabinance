@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
@@ -118,7 +118,7 @@ def execute_candidate(
         raise ExecutionError(f"Cannot read configured leverage for {symbol}.")
     try:
         leverage = Decimal(str(symbol_config["leverage"]))
-    except Exception:
+    except (InvalidOperation, TypeError, ValueError):
         raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.") from None
     if not leverage.is_finite() or leverage <= 0:
         raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.")
