@@ -75,7 +75,7 @@ class FakeClient:
         self.posts.append((kwargs["order_type"], kwargs))
         if self.fail_tp and kwargs["order_type"] == "TAKE_PROFIT_MARKET":
             raise RuntimeError("simulated TP rejection")
-        return {"algoId": 22 if kwargs["order_type"] == "STOP_MARKET" else 23, "algoStatus": "NEW"}
+        return {"algoId": 22 if kwargs["order_type"] == "STOP_MARKET" else 23}
 
     def cancel_algo_order(self, **kwargs):
         self.canceled.append(kwargs)

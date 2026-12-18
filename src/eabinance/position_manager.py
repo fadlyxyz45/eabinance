@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ class PositionStateStore:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path or os.getenv("POSITION_STATE_DB", ".runtime/position_state.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
+        with self._db() as db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS position_state (
                     symbol TEXT PRIMARY KEY,
@@ -39,8 +40,20 @@ class PositionStateStore:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
+    @contextmanager
+    def _db(self):
+        db = self._connect()
+        try:
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def get(self, symbol: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._db() as db:
             row = db.execute(
                 "SELECT direction, entry_price, best_price, stop_algo_id, stop_price "
                 "FROM position_state WHERE symbol = ?", (symbol,)
@@ -54,7 +67,7 @@ class PositionStateStore:
         }
 
     def all(self) -> dict[str, dict[str, Any]]:
-        with self._connect() as db:
+        with self._db() as db:
             symbols = [row[0] for row in db.execute("SELECT symbol FROM position_state")]
         return {symbol: self.get(symbol) for symbol in symbols}
 
@@ -65,7 +78,7 @@ class PositionStateStore:
         if direction not in {"LONG", "SHORT"} or stop_algo_id <= 0:
             raise ValueError("invalid persisted position state")
         values = (symbol, direction, str(entry_price), str(best_price), stop_algo_id, str(stop_price))
-        with self._connect() as db:
+        with self._db() as db:
             db.execute(
                 """INSERT INTO position_state
                    (symbol, direction, entry_price, best_price, stop_algo_id, stop_price)
@@ -78,7 +91,7 @@ class PositionStateStore:
             )
 
     def delete(self, symbol: str) -> None:
-        with self._connect() as db:
+        with self._db() as db:
             db.execute("DELETE FROM position_state WHERE symbol = ?", (symbol,))
 
 
@@ -115,6 +128,7 @@ def _active_stop_orders(
         and _order_type(order) == "STOP_MARKET"
         and str(order.get("side", "")).upper() == side
         and order.get("algoStatus", "NEW") == "NEW"
+        and order.get("closePosition") is True
         and order.get("algoId") is not None
     ]
 

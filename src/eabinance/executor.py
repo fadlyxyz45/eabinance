@@ -221,7 +221,7 @@ def execute_candidate(
             order_type="STOP_MARKET",
             trigger_price=format(bracket["stop_loss"], "f"),
         )
-        if sl_order.get("algoStatus") != "NEW" or sl_order.get("algoId") is None:
+        if sl_order.get("algoStatus") not in (None, "NEW") or sl_order.get("algoId") is None:
             raise ExecutionError(f"{symbol} STOP_MARKET acceptance could not be confirmed.")
         tp_order = client.place_algo_order(
             symbol=symbol,
