@@ -9,6 +9,10 @@ from typing import Any, Literal
 Direction = Literal["LONG", "SHORT"]
 
 
+class InvalidCandleData(ValueError):
+    """Raised when an exchange candle cannot be used for flow analysis."""
+
+
 def _decimal(value: Any, field: str) -> Decimal:
     if isinstance(value, bool):
         raise TypeError(f"{field} must be numeric.")
@@ -48,14 +52,17 @@ def analyze_timeframe_flow(
     for index, candle in enumerate(selected):
         if len(candle) < 11:
             raise ValueError(f"candles[{index}] is missing Binance kline fields.")
-        open_price = _decimal(candle[1], f"candles[{index}].open")
-        close_price = _decimal(candle[4], f"candles[{index}].close")
-        volume = _decimal(candle[5], f"candles[{index}].volume")
-        taker_buy = _decimal(candle[9], f"candles[{index}].taker_buy_base_volume")
+        try:
+            open_price = _decimal(candle[1], f"candles[{index}].open")
+            close_price = _decimal(candle[4], f"candles[{index}].close")
+            volume = _decimal(candle[5], f"candles[{index}].volume")
+            taker_buy = _decimal(candle[9], f"candles[{index}].taker_buy_base_volume")
+        except (ValueError, TypeError) as exc:
+            raise InvalidCandleData(f"candles[{index}] contains invalid numeric data.") from exc
         if open_price <= 0 or close_price <= 0 or volume <= 0:
-            raise ValueError("candle prices and volume must be positive.")
+            raise InvalidCandleData("candle prices and volume must be positive.")
         if taker_buy < 0 or taker_buy > volume:
-            raise ValueError("taker-buy volume must be between zero and total volume.")
+            raise InvalidCandleData("taker-buy volume must be between zero and total volume.")
         total_volume += volume
         total_delta += (2 * taker_buy) - volume
         bullish += close_price > open_price
