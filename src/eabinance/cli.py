@@ -46,6 +46,7 @@ def main() -> int:
             raise BinanceAPIError("Binance Demo returned an invalid serverTime.")
         symbols = _require_list(info, "symbols")
 
+        account_config = client.account_config()
         account = client.account()
         assets = _require_list(account, "assets")
         account_positions = _require_list(account, "positions")
@@ -93,7 +94,8 @@ def main() -> int:
             "server_time": server_time,
             "exchange_symbols": len(symbols),
             "authentication": "OK",
-            "can_trade": account.get("canTrade"),
+            "can_trade": account_config.get("canTrade"),
+            "multi_assets_margin": account_config.get("multiAssetsMargin"),
             "available_balance": account.get("availableBalance"),
             "total_wallet_balance": account.get("totalWalletBalance"),
             "usdt_assets": usdt_assets,
@@ -103,7 +105,7 @@ def main() -> int:
             "open_order_symbols": order_symbols,
             "position_mode": "HEDGE" if dual_side else "ONE-WAY",
             "order_execution": "NOT CALLED",
-            "order_mutation": "NOT IMPLEMENTED",
+            "order_mutation": "AVAILABLE IN DEMO EXECUTOR; NOT CALLED BY PREFLIGHT",
         }
         print(json.dumps(output, indent=2))
         return 0
