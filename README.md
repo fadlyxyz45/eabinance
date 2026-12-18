@@ -4,15 +4,17 @@ Independent Python project for developing and validating a Binance USDⓈ-M Futu
 
 ## Current scope
 
-This project currently provides a **read-only Demo account client** and a pure position-management calculation:
+This project currently provides a **read-only Demo account client**, a pure position-management calculation, and a continuous market scanner:
 - Checks Demo server time and exchange metadata.
 - Signs private account-information GET requests.
 - Reports account balances, non-zero positions, open-order counts, and position mode.
 - Calculates a volatility-based SL/TP bracket from the actual filled entry price using the larger median high-low range of up to 20 completed M5 and M15 candles; TP accounts for supplied entry and exit fee rates and targets net RR of at least 1:2.\n- Calculates a trailing-stop price locking 75% of the maximum favorable gross price move for LONG and SHORT positions.
 - Provides a pure global position-capacity guard: at most 3 non-zero positions across the entire USD-M Futures account; an available slot is returned only when the global count is below 3.
+- Scans all active USDT-margined perpetual contracts; fetches completed M5/M15 candles; evaluates taker-buy versus estimated taker-sell base-volume delta and candle direction; ranks only LONG/SHORT signals where both timeframes agree.
+- Excludes the currently forming candle, reports the top candidates up to available global position slots, and repeats the read-only scan on a five-minute cadence.
 - Includes mocked unit tests and GitHub Actions CI.
 
-**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.** The three-position capacity guard is currently a tested calculation module; it is not yet connected to an order-execution loop. The new bracket planner is calculation-only and does not fetch candles, read account-specific commission rates, or submit protective orders. The Demo endpoint is fixed in code; there is no production endpoint override.
+**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.** The scanner is read-only: it reports ranked candidates and capacity but does not open positions. The three-position limit is applied to candidate selection, not yet to an order executor. The new bracket planner is calculation-only and does not fetch candles, read account-specific commission rates, or submit protective orders. The Demo endpoint is fixed in code; there is no production endpoint override.
 
 ## SL/TP bracket rule\n\nThe calculation-only bracket planner uses the actual average fill price as its entry anchor. It takes 5–20 completed candles for each of M5 and M15, calculates each timeframe's median high-low range, and uses the larger median as the SL distance. The stop is placed that distance from the actual entry. TP is solved for net reward/risk of at least 1:2 using caller-supplied entry and exit fee rates, then rounded outward to the symbol tick size. The caller must supply current exchange-validated candle data, fees, and tick size. No indicator is used.\n\n## Trailing-stop rule
 
@@ -48,6 +50,14 @@ Run the read-only account preflight:
 ```bash
 eabinance-preflight
 ```
+
+Run the continuous all-pair M5/M15 scanner (one scan cycle every five minutes):
+
+```bash
+eabinance-scan
+```
+
+The scanner uses a provisional 5% minimum absolute taker-volume delta ratio on each timeframe, requires candle-direction agreement, and ranks aligned signals with 40% M5 / 60% M15 weighting. These are explicit initial filters for Demo observation, not a proven profitability claim.
 
 ## GitHub Actions account preflight
 
