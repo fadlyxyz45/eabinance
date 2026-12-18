@@ -21,12 +21,12 @@ def _decimal(value: Decimal | str | float, field: str) -> Decimal:
 
 def calculate_order_size(
     *,
-    reference_price: Decimal | str | int | float,
-    current_leverage: Decimal | str | int | float,
-    quantity_step: Decimal | str | int | float,
-    min_quantity: Decimal | str | int | float,
-    max_quantity: Decimal | str | int | float,
-    min_notional: Decimal | str | int | float | None = None,
+    reference_price: Decimal | str | float,
+    current_leverage: Decimal | str | float,
+    quantity_step: Decimal | str | float,
+    min_quantity: Decimal | str | float,
+    max_quantity: Decimal | str | float,
+    min_notional: Decimal | str | float | None = None,
 ) -> dict[str, Decimal]:
     """Calculate quantity for 50 USDT margin using the pair's existing leverage.
 
