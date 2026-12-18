@@ -188,55 +188,73 @@ class PositionManager:
             state = self.store.get(symbol)
             symbol_orders = client.open_algo_orders(symbol)
             stops = _active_stop_orders(symbol_orders, symbol, side)
-            if state is None:
-                if not stops:
-                    self._emergency_close(client, symbol, amount)
-                    raise ExecutionError(
-                        f"{symbol} has no confirmed STOP_MARKET; reduce-only emergency close submitted."
-                    )
-                # Recover safely after a restart/deployment using the tightest live stop.
-                stops.sort(
-                    key=lambda item: Decimal(str(item.get("triggerPrice", "0"))),
-                    reverse=(direction == "LONG"),
+            if not stops:
+                self._emergency_close(client, symbol, amount)
+                reason = (
+                    "has no confirmed STOP_MARKET"
+                    if state is None
+                    else "has no active protective STOP_MARKET"
                 )
-                stop = stops[0]
-                stop_price = Decimal(str(stop["triggerPrice"]))
-                best = max(entry, mark) if direction == "LONG" else min(entry, mark)
-                state = {
-                    "symbol": symbol, "direction": direction, "entry_price": entry,
-                    "best_price": best, "stop_algo_id": int(stop["algoId"]),
-                    "stop_price": stop_price,
-                }
-                self.store.save(
-                    symbol=symbol, direction=direction, entry_price=entry, best_price=best,
-                    stop_algo_id=state["stop_algo_id"], stop_price=stop_price,
+                raise ExecutionError(
+                    f"{symbol} {reason}; reduce-only emergency close submitted."
                 )
-            elif state["direction"] != direction or state["entry_price"] != entry:
-                raise ExecutionError(f"{symbol} position identity changed; refusing stale trailing state.")
 
-            active_ids = {int(item["algoId"]) for item in stops}
-            if state["stop_algo_id"] not in active_ids:
+            if state is not None and (
+                state["direction"] != direction or state["entry_price"] != entry
+            ):
+                raise ExecutionError(
+                    f"{symbol} position identity changed; refusing stale trailing state."
+                )
+
+            # Reconcile SQLite against exchange truth. The tightest confirmed
+            # close-all stop is authoritative; this also recovers a stop accepted
+            # by Binance just before a process interruption prevented the DB write.
+            stops.sort(
+                key=lambda item: Decimal(str(item.get("triggerPrice", "0"))),
+                reverse=(direction == "LONG"),
+            )
+            stop = stops[0]
+            stop_price = Decimal(str(stop.get("triggerPrice", "0")))
+            if not stop_price.is_finite() or stop_price <= 0:
+                raise ExecutionError(f"{symbol} exchange STOP_MARKET has an invalid triggerPrice.")
+            stop_id = int(stop["algoId"])
+
+            if (
+                (direction == "LONG" and stop_price >= mark)
+                or (direction == "SHORT" and stop_price <= mark)
+            ):
                 self._emergency_close(client, symbol, amount)
                 raise ExecutionError(
-                    f"{symbol} persisted protective stop is missing; reduce-only emergency close submitted."
+                    f"{symbol} active STOP_MARKET has crossed MARK_PRICE; "
+                    "reduce-only emergency close submitted."
                 )
 
-            # Retry cleanup after a previous old-stop cancellation failure.
-            for duplicate in stops:
-                duplicate_id = int(duplicate["algoId"])
-                if duplicate_id == state["stop_algo_id"]:
-                    continue
-                duplicate_price = Decimal(str(duplicate.get("triggerPrice", "0")))
-                is_looser = (
-                    duplicate_price <= state["stop_price"]
-                    if direction == "LONG"
-                    else duplicate_price >= state["stop_price"]
+            if state is None:
+                best = max(entry, mark) if direction == "LONG" else min(entry, mark)
+            else:
+                best = state["best_price"]
+
+            # Persist the selected live stop before cleaning up older duplicates.
+            # If cancellation fails, the next cycle can safely repeat reconciliation.
+            if (
+                state is None
+                or state["stop_algo_id"] != stop_id
+                or state["stop_price"] != stop_price
+            ):
+                self.store.save(
+                    symbol=symbol, direction=direction, entry_price=entry, best_price=best,
+                    stop_algo_id=stop_id, stop_price=stop_price,
                 )
-                if not is_looser:
-                    raise ExecutionError(
-                        f"{symbol} has an untracked tighter STOP_MARKET; refusing to cancel it."
-                    )
-                client.cancel_algo_order(symbol=symbol, algo_id=duplicate_id)
+            state = {
+                "symbol": symbol, "direction": direction, "entry_price": entry,
+                "best_price": best, "stop_algo_id": stop_id, "stop_price": stop_price,
+            }
+
+            # Every remaining active stop is no tighter than the selected stop.
+            for duplicate in stops[1:]:
+                client.cancel_algo_order(
+                    symbol=symbol, algo_id=int(duplicate["algoId"])
+                )
 
             best = max(state["best_price"], mark) if direction == "LONG" else min(state["best_price"], mark)
             desired = trailing_stop_price(
