@@ -186,6 +186,7 @@ def execute_candidate(
         raise ExecutionError(f"{symbol} fill price is invalid; emergency close was submitted.")
 
     sl_order: dict[str, Any] | None = None
+    tp_order: dict[str, Any] | None = None
     try:
         commission = client.commission_rate(symbol)
         fee = Decimal(str(commission["takerCommissionRate"]))
@@ -228,12 +229,23 @@ def execute_candidate(
             order_type="TAKE_PROFIT_MARKET",
             trigger_price=format(bracket["take_profit"], "f"),
         )
-        if tp_order.get("algoStatus") not in (None, "NEW") or tp_order.get("algoId") is None:
+        if tp_order.get("algoStatus") != "NEW" or tp_order.get("algoId") is None:
             raise ExecutionError(f"{symbol} TAKE_PROFIT_MARKET acceptance could not be confirmed.")
+
+        # Keep the runtime trailing manager's durable state aligned with the
+        # exchange-confirmed initial STOP_MARKET before reporting success.
+        from eabinance.position_manager import PositionStateStore
+
+        PositionStateStore().save(
+            symbol=symbol, direction=direction, entry_price=fill_price,
+            best_price=fill_price, stop_algo_id=int(sl_order["algoId"]),
+            stop_price=bracket["stop_loss"],
+        )
     except Exception as exc:
         try:
-            if sl_order and sl_order.get("algoId") is not None:
-                client.cancel_algo_order(symbol=symbol, algo_id=int(sl_order["algoId"]))
+            for protective in (sl_order, tp_order):
+                if protective and protective.get("algoId") is not None:
+                    client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
             _emergency_close(client, symbol)
         except Exception as close_exc:
             raise ExecutionError(

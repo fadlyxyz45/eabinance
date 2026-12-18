@@ -1,0 +1,260 @@
+"""Persistent runtime management for Binance USD-M Demo protective stops."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from eabinance.executor import ExecutionError
+from eabinance.trailing import trailing_stop_price
+
+LOCK_FRACTION = Decimal("0.75")
+
+
+class PositionStateStore:
+    """Small SQLite store; each write commits atomically."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path or os.getenv("POSITION_STATE_DB", ".runtime/position_state.sqlite3"))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS position_state (
+                    symbol TEXT PRIMARY KEY,
+                    direction TEXT NOT NULL,
+                    entry_price TEXT NOT NULL,
+                    best_price TEXT NOT NULL,
+                    stop_algo_id INTEGER NOT NULL,
+                    stop_price TEXT NOT NULL
+                )"""
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=10)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def get(self, symbol: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT direction, entry_price, best_price, stop_algo_id, stop_price "
+                "FROM position_state WHERE symbol = ?", (symbol,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "symbol": symbol, "direction": row[0], "entry_price": Decimal(row[1]),
+            "best_price": Decimal(row[2]), "stop_algo_id": int(row[3]),
+            "stop_price": Decimal(row[4]),
+        }
+
+    def all(self) -> dict[str, dict[str, Any]]:
+        with self._connect() as db:
+            symbols = [row[0] for row in db.execute("SELECT symbol FROM position_state")]
+        return {symbol: self.get(symbol) for symbol in symbols}
+
+    def save(
+        self, *, symbol: str, direction: str, entry_price: Decimal,
+        best_price: Decimal, stop_algo_id: int, stop_price: Decimal,
+    ) -> None:
+        if direction not in {"LONG", "SHORT"} or stop_algo_id <= 0:
+            raise ValueError("invalid persisted position state")
+        values = (symbol, direction, str(entry_price), str(best_price), stop_algo_id, str(stop_price))
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO position_state
+                   (symbol, direction, entry_price, best_price, stop_algo_id, stop_price)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(symbol) DO UPDATE SET
+                     direction=excluded.direction, entry_price=excluded.entry_price,
+                     best_price=excluded.best_price, stop_algo_id=excluded.stop_algo_id,
+                     stop_price=excluded.stop_price""",
+                values,
+            )
+
+    def delete(self, symbol: str) -> None:
+        with self._connect() as db:
+            db.execute("DELETE FROM position_state WHERE symbol = ?", (symbol,))
+
+
+def _tick_size(exchange_info: dict[str, Any], symbol: str) -> Decimal:
+    for item in exchange_info.get("symbols", []):
+        if item.get("symbol") == symbol:
+            filters = {f.get("filterType"): f for f in item.get("filters", [])}
+            price_filter = filters.get("PRICE_FILTER")
+            if not isinstance(price_filter, dict):
+                break
+            tick = Decimal(str(price_filter.get("tickSize", "0")))
+            if tick > 0:
+                return tick
+            break
+    raise ExecutionError(f"{symbol} has no valid PRICE_FILTER tick size.")
+
+
+def _round_stop(price: Decimal, tick: Decimal, direction: str) -> Decimal:
+    rounding = ROUND_CEILING if direction == "LONG" else ROUND_FLOOR
+    return (price / tick).to_integral_value(rounding=rounding) * tick
+
+
+def _order_type(order: dict[str, Any]) -> str:
+    # Binance Algo Order query responses use orderType; POST requests use type.
+    return str(order.get("orderType", order.get("type", ""))).upper()
+
+
+def _active_stop_orders(
+    orders: list[dict[str, Any]], symbol: str, side: str
+) -> list[dict[str, Any]]:
+    return [
+        order for order in orders
+        if order.get("symbol") == symbol
+        and _order_type(order) == "STOP_MARKET"
+        and str(order.get("side", "")).upper() == side
+        and order.get("algoStatus", "NEW") == "NEW"
+        and order.get("algoId") is not None
+    ]
+
+
+class PositionManager:
+    """Monitor open positions and ratchet close-all STOP_MARKET orders."""
+
+    def __init__(self, store: PositionStateStore | None = None) -> None:
+        self.store = store or PositionStateStore()
+
+    @staticmethod
+    def _emergency_close(client: Any, symbol: str, amount: Decimal) -> None:
+        if amount == 0:
+            return
+        client.close_market_position(
+            symbol=symbol, side="SELL" if amount > 0 else "BUY",
+            quantity=format(abs(amount), "f"),
+            client_order_id=f"trailclose-{uuid4().hex[:20]}",
+        )
+
+    def monitor(self, client: Any) -> list[dict[str, Any]]:
+        mode = client.position_mode()
+        if mode.get("dualSidePosition") is not False:
+            raise ExecutionError("Trailing manager requires Binance ONE-WAY position mode.")
+        risk_rows = client.position_risk()
+        open_positions: dict[str, dict[str, Any]] = {}
+        for row in risk_rows:
+            amount = Decimal(str(row.get("positionAmt", "0")))
+            if amount != 0:
+                if row.get("positionSide", "BOTH") != "BOTH":
+                    raise ExecutionError("Trailing manager only supports ONE-WAY position rows.")
+                open_positions[str(row["symbol"])] = row
+
+        orders = client.open_algo_orders()
+        exchange_info = client.exchange_info()
+        results: list[dict[str, Any]] = []
+
+        # A closed position must not leave stale close-all conditionals behind.
+        for symbol in set(self.store.all()) - set(open_positions):
+            for order in orders:
+                if order.get("symbol") == symbol and order.get("algoId") is not None:
+                    if order.get("closePosition") is True:
+                        client.cancel_algo_order(symbol=symbol, algo_id=int(order["algoId"]))
+            self.store.delete(symbol)
+
+        for symbol, row in open_positions.items():
+            amount = Decimal(str(row["positionAmt"]))
+            direction = "LONG" if amount > 0 else "SHORT"
+            side = "SELL" if direction == "LONG" else "BUY"
+            entry = Decimal(str(row.get("entryPrice", "0")))
+            mark = Decimal(str(row.get("markPrice", "0")))
+            if entry <= 0 or mark <= 0:
+                raise ExecutionError(f"{symbol} position risk lacks valid entryPrice/markPrice.")
+
+            state = self.store.get(symbol)
+            stops = _active_stop_orders(orders, symbol, side)
+            if state is None:
+                if not stops:
+                    self._emergency_close(client, symbol, amount)
+                    raise ExecutionError(
+                        f"{symbol} has no confirmed STOP_MARKET; reduce-only emergency close submitted."
+                    )
+                # Recover safely after a restart/deployment using the tightest live stop.
+                stops.sort(
+                    key=lambda item: Decimal(str(item.get("triggerPrice", "0"))),
+                    reverse=(direction == "LONG"),
+                )
+                stop = stops[0]
+                stop_price = Decimal(str(stop["triggerPrice"]))
+                best = max(entry, mark) if direction == "LONG" else min(entry, mark)
+                state = {
+                    "symbol": symbol, "direction": direction, "entry_price": entry,
+                    "best_price": best, "stop_algo_id": int(stop["algoId"]),
+                    "stop_price": stop_price,
+                }
+                self.store.save(
+                    symbol=symbol, direction=direction, entry_price=entry, best_price=best,
+                    stop_algo_id=state["stop_algo_id"], stop_price=stop_price,
+                )
+            elif state["direction"] != direction or state["entry_price"] != entry:
+                raise ExecutionError(f"{symbol} position identity changed; refusing stale trailing state.")
+
+            active_ids = {int(item["algoId"]) for item in stops}
+            if state["stop_algo_id"] not in active_ids:
+                self._emergency_close(client, symbol, amount)
+                raise ExecutionError(
+                    f"{symbol} persisted protective stop is missing; reduce-only emergency close submitted."
+                )
+
+            best = max(state["best_price"], mark) if direction == "LONG" else min(state["best_price"], mark)
+            desired = trailing_stop_price(
+                direction=direction, entry_price=entry, best_price=best,
+                lock_fraction=LOCK_FRACTION,
+            )
+            if desired is None:
+                if best != state["best_price"]:
+                    self.store.save(
+                        symbol=symbol, direction=direction, entry_price=entry, best_price=best,
+                        stop_algo_id=state["stop_algo_id"], stop_price=state["stop_price"],
+                    )
+                results.append({"symbol": symbol, "status": "INITIAL_STOP_RETAINED"})
+                continue
+
+            tick = _tick_size(exchange_info, symbol)
+            desired = _round_stop(desired, tick, direction)
+            tighter = desired > state["stop_price"] if direction == "LONG" else desired < state["stop_price"]
+            if not tighter:
+                if best != state["best_price"]:
+                    self.store.save(
+                        symbol=symbol, direction=direction, entry_price=entry, best_price=best,
+                        stop_algo_id=state["stop_algo_id"], stop_price=state["stop_price"],
+                    )
+                results.append({"symbol": symbol, "status": "STOP_UNCHANGED"})
+                continue
+
+            # Do not submit a stop that is already through the current MARK_PRICE.
+            if (direction == "LONG" and desired >= mark) or (direction == "SHORT" and desired <= mark):
+                self._emergency_close(client, symbol, amount)
+                raise ExecutionError(
+                    f"{symbol} trailing level has crossed MARK_PRICE; reduce-only emergency close submitted."
+                )
+
+            replacement = client.place_algo_order(
+                symbol=symbol, side=side, order_type="STOP_MARKET",
+                trigger_price=format(desired, "f"),
+            )
+            new_id = replacement.get("algoId")
+            if replacement.get("algoStatus") != "NEW" or new_id is None:
+                raise ExecutionError(f"{symbol} replacement STOP_MARKET was not confirmed; old stop retained.")
+
+            # Persist the new active stop before canceling the old one. If cancel fails,
+            # both close-all stops remain protective and the next cycle can reconcile.
+            self.store.save(
+                symbol=symbol, direction=direction, entry_price=entry, best_price=best,
+                stop_algo_id=int(new_id), stop_price=desired,
+            )
+            client.cancel_algo_order(symbol=symbol, algo_id=state["stop_algo_id"])
+            results.append({
+                "symbol": symbol, "status": "TRAILING_STOP_UPDATED",
+                "best_price": str(best), "stop_price": str(desired),
+                "replaced_algo_id": state["stop_algo_id"], "algo_id": int(new_id),
+            })
+        return results

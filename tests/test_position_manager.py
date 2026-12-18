@@ -1,0 +1,137 @@
+from decimal import Decimal
+
+import pytest
+
+from eabinance.position_manager import PositionManager, PositionStateStore
+
+
+class FakeManagerClient:
+    def __init__(self, *, mark="110", stop="95", fail_cancel=False, fail_replace=False):
+        self.mark = mark
+        self.fail_cancel = fail_cancel
+        self.fail_replace = fail_replace
+        self.orders = [{
+            "symbol": "BTCUSDT", "algoId": 10, "orderType": "STOP_MARKET",
+            "side": "SELL", "triggerPrice": stop, "algoStatus": "NEW",
+            "closePosition": True,
+        }]
+        self.placed = []
+        self.canceled = []
+        self.closed = []
+
+    def position_mode(self):
+        return {"dualSidePosition": False}
+
+    def position_risk(self):
+        return [{
+            "symbol": "BTCUSDT", "positionAmt": "0.5", "positionSide": "BOTH",
+            "entryPrice": "100", "markPrice": self.mark,
+        }]
+
+    def open_algo_orders(self, symbol=None):
+        return [o for o in self.orders if symbol is None or o["symbol"] == symbol]
+
+    def exchange_info(self):
+        return {"symbols": [{
+            "symbol": "BTCUSDT",
+            "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}],
+        }]}
+
+    def place_algo_order(self, **kwargs):
+        self.placed.append(kwargs)
+        if self.fail_replace:
+            return {"algoStatus": "REJECTED"}
+        order = {
+            "symbol": kwargs["symbol"], "algoId": 11, "orderType": "STOP_MARKET",
+            "side": kwargs["side"], "triggerPrice": kwargs["trigger_price"],
+            "algoStatus": "NEW", "closePosition": True,
+        }
+        self.orders.append(order)
+        return {"algoId": 11, "algoStatus": "NEW"}
+
+    def cancel_algo_order(self, **kwargs):
+        self.canceled.append(kwargs)
+        if self.fail_cancel:
+            raise RuntimeError("cancel rejected")
+        self.orders = [o for o in self.orders if o["algoId"] != kwargs["algo_id"]]
+        return {"algoId": kwargs["algo_id"]}
+
+    def close_market_position(self, **kwargs):
+        self.closed.append(kwargs)
+        return {"status": "FILLED"}
+
+
+def test_trailing_stop_ratchets_long_and_replaces_before_cancel(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="110")
+    result = PositionManager(store).monitor(client)
+    assert result[0]["status"] == "TRAILING_STOP_UPDATED"
+    assert client.placed[0]["trigger_price"] == "107.5"
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+    assert store.get("BTCUSDT")["stop_price"] == Decimal("107.5")
+
+
+def test_rejected_replacement_keeps_old_stop_and_state(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="110", fail_replace=True)
+    with pytest.raises(Exception, match="replacement STOP_MARKET was not confirmed"):
+        PositionManager(store).monitor(client)
+    assert client.canceled == []
+    assert store.get("BTCUSDT")["stop_algo_id"] == 10
+
+
+def test_failed_old_stop_cancel_leaves_both_protective_orders(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="110", fail_cancel=True)
+    with pytest.raises(RuntimeError, match="cancel rejected"):
+        PositionManager(store).monitor(client)
+    assert {o["algoId"] for o in client.orders} == {10, 11}
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+
+
+def test_restart_recovers_state_from_exchange_stop(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient(mark="100")
+    result = PositionManager(store).monitor(client)
+    assert result[0]["status"] == "INITIAL_STOP_RETAINED"
+    assert store.get("BTCUSDT")["stop_algo_id"] == 10
+
+
+def test_missing_stop_triggers_reduce_only_emergency_close(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient(mark="100")
+    client.orders = []
+    with pytest.raises(Exception, match="no confirmed STOP_MARKET"):
+        PositionManager(store).monitor(client)
+    assert client.closed[0]["side"] == "SELL"
+    assert client.closed[0]["quantity"] == "0.5"
+
+
+def test_short_trailing_stop_tightens_downward(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+    )
+    client = FakeManagerClient(mark="90", stop="105")
+    client.position_risk = lambda: [{
+        "symbol": "BTCUSDT", "positionAmt": "-0.5", "positionSide": "BOTH",
+        "entryPrice": "100", "markPrice": "90",
+    }]
+    client.orders[0]["side"] = "BUY"
+    result = PositionManager(store).monitor(client)
+    assert result[0]["stop_price"] == "92.5"
+    assert client.placed[0]["side"] == "BUY"
