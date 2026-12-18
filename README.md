@@ -47,7 +47,7 @@ pkg update -y
 pkg install python git -y
 git clone https://github.com/fadlyxyz45/eabinance.git
 cd eabinance
-git switch feat/demo-readonly-preflight
+git switch main
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e ".[dev]"
@@ -77,6 +77,14 @@ Run the continuous scanner/manager. It stays read-only unless DEMO_ORDER_EXECUTI
 ~~~bash
 eabinance-scan
 ~~~
+
+Run position management without scanning markets or opening new positions. This command requires the same explicit Demo execution opt-in, but it only calls the persistent position manager every 30 seconds:
+
+~~~bash
+DEMO_ORDER_EXECUTION_ENABLED=true eabinance-manage
+~~~
+
+Use `eabinance-manage` when you want to observe or maintain existing Demo positions without allowing new entries. It can update/cancel protective Algo Orders or submit an emergency reduce-only close if its existing safety checks require it; it never submits an opening MARKET order.
 
 The scanner uses Binance Kline taker-buy base volume to estimate delta, with a provisional 5% minimum absolute delta ratio on each timeframe and candle-direction agreement. This is a candle-derived taker-volume proxy, not a full depth-of-market order book or trade-by-trade footprint feed. Thresholds are initial Demo-observation filters, not validated profitability claims.
 
