@@ -212,3 +212,58 @@ def test_genuinely_crossed_long_trailing_level_still_emergency_closes(tmp_path):
     assert client.placed == []
     assert client.closed[0]["side"] == "SELL"
     assert client.closed[0]["quantity"] == "0.5"
+
+def test_missing_persisted_stop_adopts_confirmed_exchange_stop(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=9, stop_price=Decimal("94"),
+    )
+    client = FakeManagerClient(mark="100", stop="96")
+    client.orders[0]["algoId"] = 11
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "INITIAL_STOP_RETAINED"
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+    assert store.get("BTCUSDT")["stop_price"] == Decimal("96")
+    assert client.closed == []
+
+
+def test_untracked_tighter_exchange_stop_is_adopted_and_looser_stop_removed(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="100", stop="95")
+    client.orders.append({
+        "symbol": "BTCUSDT", "algoId": 11, "orderType": "STOP_MARKET",
+        "side": "SELL", "triggerPrice": "98", "algoStatus": "NEW",
+        "closePosition": True,
+    })
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "INITIAL_STOP_RETAINED"
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+    assert store.get("BTCUSDT")["stop_price"] == Decimal("98")
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+    assert [order["algoId"] for order in client.orders] == [11]
+    assert client.closed == []
+
+
+def test_already_crossed_active_exchange_stop_triggers_emergency_close(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+    )
+    client = FakeManagerClient(mark="100", stop="105")
+
+    with pytest.raises(Exception, match="active STOP_MARKET has crossed MARK_PRICE"):
+        PositionManager(store).monitor(client)
+
+    assert client.closed[0]["side"] == "SELL"
+    assert client.placed == []
+    assert client.canceled == []
