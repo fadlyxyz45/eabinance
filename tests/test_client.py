@@ -2,50 +2,93 @@ import hashlib
 import hmac
 from urllib.parse import urlencode
 
-from eabinance.client import BinanceDemoReadOnlyClient
-from eabinance.config import Settings
+import pytest
+import requests
+
+from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
+from eabinance.config import DEMO_BASE_URL, Settings
 
 
 class FakeResponse:
-    ok = True
-    status_code = 200
-    text = ""
+    def __init__(self, data=None, *, status_code=200, json_error=False):
+        self.ok = 200 <= status_code < 400
+        self.status_code = status_code
+        self._data = {"serverTime": 123456} if data is None else data
+        self._json_error = json_error
 
     def json(self):
-        return {"serverTime": 123456}
+        if self._json_error:
+            raise ValueError("invalid JSON")
+        return self._data
 
 
 class FakeSession:
-    def __init__(self):
+    def __init__(self, response=None, error=None):
         self.headers = {}
         self.calls = []
+        self.response = response if response is not None else FakeResponse()
+        self.error = error
 
-    def get(self, url, params=None, timeout=None):
-        self.calls.append((url, params, timeout))
-        return FakeResponse()
+    def get(self, url, params=None, timeout=None, allow_redirects=True):
+        self.calls.append((url, params, timeout, allow_redirects))
+        if self.error:
+            raise self.error
+        return self.response
 
 
-def test_server_time_uses_demo_endpoint_and_get_only():
+def make_client(session=None, **settings_kwargs):
+    settings = Settings(api_key="demo-key", api_secret="demo-secret", **settings_kwargs)
+    return BinanceDemoReadOnlyClient(
+        settings,
+        session=session if session is not None else FakeSession(),
+        clock_ms=lambda: 1000,
+    )
+
+
+def test_server_time_uses_fixed_demo_endpoint_and_blocks_redirects():
     session = FakeSession()
-    settings = Settings(api_key="demo-key", api_secret="demo-secret")
-    client = BinanceDemoReadOnlyClient(settings, session=session)
+    client = make_client(session)
 
     assert client.server_time() == {"serverTime": 123456}
-    assert session.calls[0][0] == "https://demo-fapi.binance.com/fapi/v1/time"
-    assert session.calls[0][1] is None
+    url, params, timeout, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/time"
+    assert params is None
+    assert timeout == 10.0
+    assert allow_redirects is False
     assert session.headers["X-MBX-APIKEY"] == "demo-key"
 
 
-def test_account_request_is_signed():
+def test_settings_cannot_override_demo_base_url():
+    settings = Settings(api_key="key", api_secret="secret")
+    assert settings.base_url == DEMO_BASE_URL
+    with pytest.raises(TypeError):
+        Settings(api_key="key", api_secret="secret", base_url="https://fapi.binance.com")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"timeout_seconds": 0}, "timeout_seconds"),
+        ({"timeout_seconds": 61}, "timeout_seconds"),
+        ({"recv_window_ms": 0}, "recv_window_ms"),
+        ({"recv_window_ms": 60001}, "recv_window_ms"),
+    ],
+)
+def test_settings_reject_unsafe_limits(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        Settings(api_key="key", api_secret="secret", **kwargs)
+
+
+def test_account_request_is_signed_correctly():
     session = FakeSession()
-    settings = Settings(api_key="demo-key", api_secret="demo-secret")
-    client = BinanceDemoReadOnlyClient(settings, session=session, clock_ms=lambda: 1000)
+    client = make_client(session)
 
     client.account()
 
-    url, params, timeout = session.calls[0]
+    url, params, timeout, allow_redirects = session.calls[0]
     assert url.endswith("/fapi/v3/account")
-    assert timeout == settings.timeout_seconds
+    assert timeout == 10.0
+    assert allow_redirects is False
     assert params["timestamp"] == 1000
     assert params["recvWindow"] == 5000
     signed_values = {key: value for key, value in params.items() if key != "signature"}
@@ -53,3 +96,49 @@ def test_account_request_is_signed():
         b"demo-secret", urlencode(signed_values).encode(), hashlib.sha256
     ).hexdigest()
     assert params["signature"] == expected
+
+
+@pytest.mark.parametrize("status_code", [301, 302, 307, 308])
+def test_redirects_are_rejected(status_code):
+    client = make_client(FakeSession(FakeResponse(status_code=status_code)))
+    with pytest.raises(BinanceAPIError, match="redirects are blocked"):
+        client.server_time()
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 418, 429, 500, 503])
+def test_http_errors_do_not_expose_response_body(status_code):
+    response = FakeResponse(status_code=status_code)
+    client = make_client(FakeSession(response))
+    with pytest.raises(BinanceAPIError, match=f"HTTP {status_code}") as exc:
+        client.server_time()
+    assert "sensitive" not in str(exc.value)
+
+
+def test_invalid_json_is_rejected():
+    client = make_client(FakeSession(FakeResponse(json_error=True)))
+    with pytest.raises(BinanceAPIError, match="invalid JSON"):
+        client.server_time()
+
+
+@pytest.mark.parametrize("data", [["not", "an", "object"], "ok", 123])
+def test_non_object_json_is_rejected(data):
+    client = make_client(FakeSession(FakeResponse(data)))
+    with pytest.raises(BinanceAPIError, match="unexpected response type"):
+        client.server_time()
+
+
+def test_transport_error_is_sanitized():
+    session = FakeSession(error=requests.Timeout("https://example.test/?signature=secret"))
+    client = make_client(session)
+    with pytest.raises(BinanceAPIError, match="transport layer") as exc:
+        client.server_time()
+    assert "secret" not in str(exc.value)
+
+
+def test_client_has_only_read_methods():
+    public_methods = {
+        name
+        for name in dir(BinanceDemoReadOnlyClient)
+        if not name.startswith("_") and callable(getattr(BinanceDemoReadOnlyClient, name))
+    }
+    assert public_methods == {"account", "exchange_info", "server_time"}
