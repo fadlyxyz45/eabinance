@@ -53,6 +53,9 @@ class FakeClient:
             }]
         }
 
+    def symbol_config(self, symbol):
+        return [{"symbol": symbol, "leverage": 10}]
+
     def position_risk(self):
         if self.closed:
             return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
