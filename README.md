@@ -64,7 +64,15 @@ Run the account preflight:
 eabinance-preflight
 ~~~
 
-Run the scanner. It stays read-only unless DEMO_ORDER_EXECUTION_ENABLED=true:
+Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits exactly one top-ranked MARKET order using the normal 50 USDT margin sizing, then verifies the live position and both protective Algo Orders. It also runs the runtime position manager once. This command is intentionally separate from the continuous runner:
+
+~~~bash
+DEMO_ORDER_EXECUTION_ENABLED=true eabinance-demo-test
+~~~
+
+Run it from Termux with your local Demo API credentials. It sends a real simulated Demo order and leaves the resulting position open with SL/TP protection; it does not close the test position automatically. Do not run it if you have existing positions or open orders.
+
+Run the continuous scanner/manager. It stays read-only unless DEMO_ORDER_EXECUTION_ENABLED=true:
 
 ~~~bash
 eabinance-scan
