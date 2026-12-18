@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
-MARGIN_PER_POSITION = Decimal("50")
+MARGIN_PER_POSITION = Decimal(50)
 
 
-def _decimal(value: Decimal | str | int | float, field: str) -> Decimal:
+def _decimal(value: Decimal | str | float, field: str) -> Decimal:
     if isinstance(value, bool):
         raise TypeError(f"{field} must be numeric.")
     try:
