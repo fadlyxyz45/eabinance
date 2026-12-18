@@ -64,8 +64,8 @@ class FakeManagerClient:
 def test_trailing_stop_ratchets_long_and_replaces_before_cancel(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="110")
     result = PositionManager(store).monitor(client)
@@ -79,8 +79,8 @@ def test_trailing_stop_ratchets_long_and_replaces_before_cancel(tmp_path):
 def test_rejected_replacement_keeps_old_stop_and_state(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="110", fail_replace=True)
     with pytest.raises(Exception, match="replacement STOP_MARKET was not confirmed"):
@@ -92,8 +92,8 @@ def test_rejected_replacement_keeps_old_stop_and_state(tmp_path):
 def test_failed_old_stop_cancel_leaves_both_protective_orders(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="110", fail_cancel=True)
     with pytest.raises(RuntimeError, match="cancel rejected"):
@@ -123,8 +123,8 @@ def test_missing_stop_triggers_reduce_only_emergency_close(tmp_path):
 def test_short_trailing_stop_tightens_downward(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(105),
     )
     client = FakeManagerClient(mark="90", stop="105")
     client.position_risk = lambda: [{
