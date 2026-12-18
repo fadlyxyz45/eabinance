@@ -1,0 +1,66 @@
+name: Binance Demo Read-only Account Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      blocked: ${{ steps.probe.outputs.blocked }}
+    steps:
+      - name: Probe official Demo public endpoints before using credentials
+        id: probe
+        run: |
+          python - <<'PY'
+          import os
+          import requests
+
+          base = "https://demo-fapi.binance.com"
+          for path in ("/fapi/v1/time", "/fapi/v1/exchangeInfo"):
+              try:
+                  response = requests.get(base + path, timeout=15, allow_redirects=False)
+              except requests.RequestException:
+                  raise SystemExit(f"CONNECTIVITY_UNVERIFIED: {path}: transport error")
+              print(f"{path}: HTTP {response.status_code}")
+              if response.status_code == 451:
+                  print("BLOCKED: upstream returned HTTP 451; credentials will not be used.")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      output.write("blocked=true\n")
+                  raise SystemExit(0)
+              if response.status_code != 200:
+                  raise SystemExit(f"Public Demo endpoint failed: HTTP {response.status_code}")
+              if not isinstance(response.json(), dict):
+                  raise SystemExit(f"Public Demo endpoint returned unexpected JSON: {path}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("blocked=false\n")
+          print("Public Demo connectivity: OK")
+          PY
+
+  account-readonly:
+    needs: public-connectivity
+    if: needs.public-connectivity.outputs.blocked != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project
+        run: python -m pip install .
+      - name: Run signed read-only account audit
+        env:
+          BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
+          BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if [ -z "$BINANCE_DEMO_API_KEY" ] || [ -z "$BINANCE_DEMO_API_SECRET" ]; then
+            echo "Missing repository Actions secrets: BINANCE_DEMO_API_KEY and BINANCE_DEMO_API_SECRET."
+            exit 1
+          fi
+          eabinance-preflight
