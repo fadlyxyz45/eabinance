@@ -55,7 +55,7 @@ def test_demo_test_requires_empty_conditional_orders():
 
 
 def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(monkeypatch):
-    import eabinance.demo_test as demo_test
+    from eabinance import demo_test
 
     client = FakeDemoTestClient()
     candidates = [
