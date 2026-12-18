@@ -85,10 +85,12 @@ def execute_candidate(
     if mode.get("dualSidePosition") is not False:
         raise ExecutionError("Execution requires Binance ONE-WAY position mode.")
 
+    account_config = client.account_config()
+    if account_config.get("canTrade") is not True:
+        raise ExecutionError("Binance Demo account trading permission is not enabled.")
+
     account = client.account()
     positions = account.get("positions")
-    if account.get("canTrade") is not True:
-        raise ExecutionError("Binance Demo account trading permission is not enabled.")
     if not isinstance(positions, list):
         raise ExecutionError("Account response is missing positions.")
     if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
