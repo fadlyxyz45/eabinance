@@ -53,7 +53,7 @@ def test_scanner_scans_all_pairs_ranks_candidates_and_respects_three_slots():
     assert result["open_positions"] == 1
     assert result["available_slots"] == 2
     assert len(result["selected_candidates"]) == 2
-    assert result["selected_candidates"][0]["score"] == str(Decimal("0.2"))
+    assert Decimal(result["selected_candidates"][0]["score"]) == Decimal("0.2")
 
 
 def test_scanner_does_not_select_candidates_when_three_positions_are_open():
