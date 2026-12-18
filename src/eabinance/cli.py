@@ -1,4 +1,4 @@
-"""Command-line read-only connectivity preflight."""
+"""Command-line read-only Binance USD-M Futures Demo account preflight."""
 
 from __future__ import annotations
 
@@ -37,17 +37,20 @@ def main() -> int:
     try:
         settings = Settings.from_env()
         client = BinanceDemoReadOnlyClient(settings)
+
+        # Public connectivity is checked before any signed account request.
         server = client.server_time()
         info = client.exchange_info()
-        account = client.account()
-
         server_time = server.get("serverTime")
         if not isinstance(server_time, int) or isinstance(server_time, bool):
             raise BinanceAPIError("Binance Demo returned an invalid serverTime.")
-
         symbols = _require_list(info, "symbols")
+
+        account = client.account()
         assets = _require_list(account, "assets")
         account_positions = _require_list(account, "positions")
+        open_orders = client.open_orders()
+        position_mode = client.position_mode()
 
         usdt_assets = []
         for item in assets:
@@ -56,9 +59,9 @@ def main() -> int:
             if item.get("asset") == "USDT":
                 usdt_assets.append(
                     {
-                        "asset": item.get("asset"),
-                        "walletBalance": item.get("walletBalance"),
-                        "availableBalance": item.get("availableBalance"),
+                        "asset": "USDT",
+                        "wallet_balance": item.get("walletBalance"),
+                        "available_balance": item.get("availableBalance"),
                     }
                 )
 
@@ -66,27 +69,41 @@ def main() -> int:
         for item in account_positions:
             if not isinstance(item, dict):
                 raise BinanceAPIError("Binance Demo returned an invalid position entry.")
-            if _number(item.get("positionAmt", "0"), "positionAmt") != 0:
+            amount = _number(item.get("positionAmt", "0"), "positionAmt")
+            if amount != 0:
                 positions.append(
                     {
                         "symbol": item.get("symbol"),
-                        "positionAmt": item.get("positionAmt"),
-                        "positionSide": item.get("positionSide"),
-                        "unRealizedProfit": item.get("unRealizedProfit"),
+                        "position_side": item.get("positionSide"),
+                        "position_amount": item.get("positionAmt"),
+                        "unrealized_pnl": item.get("unRealizedProfit"),
                     }
                 )
 
+        order_symbols = sorted(
+            {str(order.get("symbol")) for order in open_orders if order.get("symbol")}
+        )
+        dual_side = position_mode.get("dualSidePosition")
+        if not isinstance(dual_side, bool):
+            raise BinanceAPIError("Binance Demo returned an invalid position mode.")
+
         output = {
             "environment": "BINANCE USD-M FUTURES DEMO",
-            "base_url": settings.base_url,
+            "connectivity": "OK",
             "server_time": server_time,
             "exchange_symbols": len(symbols),
+            "authentication": "OK",
             "can_trade": account.get("canTrade"),
             "available_balance": account.get("availableBalance"),
             "total_wallet_balance": account.get("totalWalletBalance"),
             "usdt_assets": usdt_assets,
+            "nonzero_position_count": len(positions),
             "nonzero_positions": positions,
-            "order_execution": "NOT IMPLEMENTED",
+            "open_order_count": len(open_orders),
+            "open_order_symbols": order_symbols,
+            "position_mode": "HEDGE" if dual_side else "ONE-WAY",
+            "order_execution": "NOT CALLED",
+            "order_mutation": "NOT IMPLEMENTED",
         }
         print(json.dumps(output, indent=2))
         return 0
