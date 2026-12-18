@@ -102,6 +102,30 @@ def test_market_candidate_fills_and_gets_both_protective_orders():
     ]
 
 
+
+def test_partial_market_fill_is_protected_instead_of_left_open():
+    class PartialFillClient(FakeClient):
+        def place_market_order(self, **kwargs):
+            self.posts.append(("MARKET", kwargs))
+            return {
+                "orderId": 2,
+                "status": "PARTIALLY_FILLED",
+                "executedQty": "2",
+                "avgPrice": "100",
+            }
+
+    client = PartialFillClient()
+    result = execute_candidate(
+        client, {"symbol": "BTCUSDT", "direction": "LONG"}
+    )
+
+    assert result["status"] == "PARTIALLY_FILLED_AND_PROTECTED"
+    assert result["order_status"] == "PARTIALLY_FILLED"
+    assert result["executed_quantity"] == "2"
+    assert [item[0] for item in client.posts] == [
+        "MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET"
+    ]
+
 def test_global_three_position_cap_prevents_market_order():
     client = FakeClient(positions=[
         {"symbol": "AUSDT", "positionAmt": "1"},
