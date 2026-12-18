@@ -68,3 +68,21 @@ def test_scanner_excludes_unfinished_kline_before_analysis():
     result = scan_market(client)
     assert result["scan_complete"] is True
     assert result["signals_found"] == 4
+
+
+def test_scanner_skips_symbol_with_zero_volume_candles_and_continues():
+    client = FakeClient()
+    original_klines = client.klines
+
+    def klines(symbol, interval, limit):
+        rows = original_klines(symbol, interval, limit)
+        if symbol == "BTCUSDT":
+            rows[0][5] = "0"
+        return rows
+
+    client.klines = klines
+    result = scan_market(client)
+    assert result["scan_complete"] is True
+    assert result["symbols_scanned"] == 4
+    assert result["invalid_candle_symbols"] == ["BTCUSDT"]
+    assert result["signals_found"] == 3
