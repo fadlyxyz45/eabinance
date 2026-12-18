@@ -229,11 +229,13 @@ def test_client_exposes_only_read_methods():
     }
     assert public_methods == {
         "account",
+        "account_config",
         "cancel_algo_order",
         "close_market_position",
         "commission_rate",
         "exchange_info",
         "klines",
+        "multi_assets_mode",
         "open_algo_orders",
         "open_orders",
         "place_algo_order",
