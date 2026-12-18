@@ -18,6 +18,7 @@ from eabinance.scanner import scan_market
 
 def run_demo_test(client: Any) -> dict[str, Any]:
     """Place at most one top-ranked Demo candidate on an otherwise clean account."""
+    print("[1/4] Checking Demo account mode and trading permission...", flush=True)
     if client.position_mode().get("dualSidePosition") is not False:
         raise ExecutionError("Test requires ONE-WAY position mode.")
     if client.multi_assets_mode().get("multiAssetsMargin") is not False:
@@ -36,7 +37,13 @@ def run_demo_test(client: Any) -> dict[str, Any]:
     if client.open_algo_orders():
         raise ExecutionError("One-shot test requires zero existing Algo Orders.")
 
+    print("[2/4] Account is clean. Starting full M5/M15 market scan; this can take time.", flush=True)
     report = scan_market(client)
+    print(
+        f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols, "
+        f"{len(report.get('ranked_candidates', []))} candidates.",
+        flush=True,
+    )
     candidates = report.get("ranked_candidates")
     if not isinstance(candidates, list):
         raise ExecutionError("Market scan did not return a valid ranked candidate list.")
@@ -49,6 +56,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
         }
 
     # Exactly one candidate: the highest-ranked aligned M5/M15 flow signal.
+    print("[4/4] Submitting one eligible Demo MARKET order and attaching protection...", flush=True)
     execution = execute_candidate(client, candidates[0])
     symbol = execution["symbol"]
 
@@ -99,6 +107,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
 
 def main() -> int:
     try:
+        print("Starting one-shot Binance USD-M Futures DEMO integration test.", flush=True)
         settings = Settings.from_env()
         if not settings.demo_order_execution_enabled:
             raise ValueError(
