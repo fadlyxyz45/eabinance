@@ -10,3 +10,4 @@ venv/
 !.env.example
 *.log
 .DS_Store
+src/*.egg-info/

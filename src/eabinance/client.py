@@ -53,7 +53,7 @@ class BinanceDemoReadOnlyClient:
 
         response = self._session.get(
             f"{self._settings.base_url}{path}",
-            params=query,
+            params=query or None,
             timeout=self._settings.timeout_seconds,
         )
         if not response.ok:
