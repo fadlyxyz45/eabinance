@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots
+from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, count_open_positions
 from eabinance.client import BinanceDemoReadOnlyClient
 from eabinance.flow import analyze_timeframe_flow, combine_order_flow
 
@@ -82,9 +82,7 @@ def scan_market(
         "symbols_scanned": len(symbols),
         "signals_found": len(candidates),
         "signals_rejected_or_unaligned": rejected,
-        "open_positions": len(
-            [p for p in positions if Decimal(str(p.get("positionAmt", "0"))) != 0]
-        ),
+        "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "available_slots": slots,
         "selected_candidates": candidates[:slots],
