@@ -87,6 +87,8 @@ def execute_candidate(
 
     account = client.account()
     positions = account.get("positions")
+    if account.get("canTrade") is not True:
+        raise ExecutionError("Binance Demo account trading permission is not enabled.")
     if not isinstance(positions, list):
         raise ExecutionError("Account response is missing positions.")
     if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
@@ -117,6 +119,16 @@ def execute_candidate(
         max_quantity=max_qty,
         min_notional=min_notional if min_notional > 0 else None,
     )
+
+    # Re-read global position state immediately before sending the MARKET order.
+    latest_account = client.account()
+    latest_positions = latest_account.get("positions")
+    if not isinstance(latest_positions, list):
+        raise ExecutionError("Latest account response is missing positions.")
+    if count_open_positions(latest_positions) >= MAX_OPEN_POSITIONS:
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "global position cap reached before submit"}
+    if _position_for_symbol(latest_positions, symbol):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "position opened on symbol before submit"}
 
     order_side = "BUY" if direction == "LONG" else "SELL"
     client_order_id = f"flow-{uuid4().hex[:24]}"
@@ -159,7 +171,14 @@ def execute_candidate(
                 f"{symbol} fill price unavailable; emergency close was submitted."
             ) from exc
     if fill_price <= 0:
-        raise ExecutionError(f"{symbol} fill price is unavailable.")
+        try:
+            _emergency_close(client, symbol)
+        except Exception as close_exc:
+            raise ExecutionError(
+                f"{symbol} fill price is invalid and emergency close failed; "
+                "position may remain unprotected."
+            ) from close_exc
+        raise ExecutionError(f"{symbol} fill price is invalid; emergency close was submitted.")
 
     sl_order: dict[str, Any] | None = None
     try:
@@ -196,16 +215,16 @@ def execute_candidate(
             order_type="STOP_MARKET",
             trigger_price=format(bracket["stop_loss"], "f"),
         )
-        if sl_order.get("algoStatus") not in (None, "NEW"):
-            raise ExecutionError(f"{symbol} STOP_MARKET was not accepted as NEW.")
+        if sl_order.get("algoStatus") not in (None, "NEW") or sl_order.get("algoId") is None:
+            raise ExecutionError(f"{symbol} STOP_MARKET acceptance could not be confirmed.")
         tp_order = client.place_algo_order(
             symbol=symbol,
             side=protective_side,
             order_type="TAKE_PROFIT_MARKET",
             trigger_price=format(bracket["take_profit"], "f"),
         )
-        if tp_order.get("algoStatus") not in (None, "NEW"):
-            raise ExecutionError(f"{symbol} TAKE_PROFIT_MARKET was not accepted as NEW.")
+        if tp_order.get("algoStatus") not in (None, "NEW") or tp_order.get("algoId") is None:
+            raise ExecutionError(f"{symbol} TAKE_PROFIT_MARKET acceptance could not be confirmed.")
     except Exception as exc:
         try:
             if sl_order and sl_order.get("algoId") is not None:
