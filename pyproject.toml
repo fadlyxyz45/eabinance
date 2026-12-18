@@ -16,6 +16,7 @@ dev = ["pytest>=8,<9", "ruff>=0.6,<1"]
 [project.scripts]
 eabinance-preflight = "eabinance.cli:main"
 eabinance-scan = "eabinance.runner:main"
+eabinance-manage = "eabinance.manager_runner:main"
 eabinance-demo-test = "eabinance.demo_test:main"
 
 [tool.setuptools.packages.find]
