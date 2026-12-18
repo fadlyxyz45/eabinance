@@ -119,7 +119,7 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
 
 
 def test_demo_test_does_not_run_manager_or_exceed_cap_when_no_candidates(monkeypatch):
-    import eabinance.demo_test as demo_test
+    from eabinance import demo_test
 
     client = FakeDemoTestClient()
     monkeypatch.setattr(
