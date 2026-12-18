@@ -13,11 +13,11 @@ def test_uses_fixed_fifty_usdt_margin_and_existing_pair_leverage():
         min_quantity="0.001",
         max_quantity="100000",
     )
-    assert result["margin"] == Decimal("50")
-    assert result["leverage"] == Decimal("10")
-    assert result["target_notional"] == Decimal("500")
-    assert result["quantity"] == Decimal("5")
-    assert result["estimated_margin_used"] == Decimal("50")
+    assert result["margin"] == Decimal(50)
+    assert result["leverage"] == Decimal(10)
+    assert result["target_notional"] == Decimal(500)
+    assert result["quantity"] == Decimal(5)
+    assert result["estimated_margin_used"] == Decimal(50)
 
 
 def test_rounds_quantity_down_to_exchange_step_without_exceeding_margin():
