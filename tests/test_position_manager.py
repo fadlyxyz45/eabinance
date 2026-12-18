@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from eabinance.position_manager import PositionManager, PositionStateStore
+from eabinance.position_manager import PositionManager, PositionStateStore, _round_stop
 
 
 class FakeManagerClient:
@@ -153,3 +153,11 @@ def test_next_cycle_retries_cleanup_of_old_stop_after_cancel_failure(tmp_path):
     assert result[0]["status"] == "STOP_UNCHANGED"
     assert {o["algoId"] for o in client.orders} == {11}
     assert client.canceled[-1] == {"symbol": "BTCUSDT", "algo_id": 10}
+
+
+def test_round_stop_uses_protective_tick_direction():
+    price = Decimal("0.165075")
+    tick = Decimal("0.001")
+
+    assert _round_stop(price, tick, "LONG") == Decimal("0.165")
+    assert _round_stop(price, tick, "SHORT") == Decimal("0.166")

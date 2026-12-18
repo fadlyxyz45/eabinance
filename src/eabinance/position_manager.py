@@ -107,7 +107,7 @@ def _tick_size(exchange_info: dict[str, Any], symbol: str) -> Decimal:
 
 
 def _round_stop(price: Decimal, tick: Decimal, direction: str) -> Decimal:
-    rounding = ROUND_CEILING if direction == "LONG" else ROUND_FLOOR
+    rounding = ROUND_FLOOR if direction == "LONG" else ROUND_CEILING
     return (price / tick).to_integral_value(rounding=rounding) * tick
 
 
