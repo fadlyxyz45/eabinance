@@ -35,13 +35,13 @@ class BinanceDemoReadOnlyClient:
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         self._session.headers.update({"X-MBX-APIKEY": settings.api_key})
 
-    def _get(
+    def _request_json(
         self,
         path: str,
         params: dict[str, Any] | None = None,
         *,
         signed: bool = False,
-    ) -> dict[str, Any]:
+    ) -> Any:
         query = dict(params or {})
         if signed:
             query["recvWindow"] = self._settings.recv_window_ms
@@ -73,12 +73,20 @@ class BinanceDemoReadOnlyClient:
             raise BinanceAPIError(f"Binance Demo returned HTTP {response.status_code}.")
 
         try:
-            data = response.json()
+            return response.json()
         except ValueError:
             raise BinanceAPIError("Binance Demo returned invalid JSON.") from None
 
+    def _get(self, path: str, *, signed: bool = False) -> dict[str, Any]:
+        data = self._request_json(path, signed=signed)
         if not isinstance(data, dict):
             raise BinanceAPIError("Binance Demo returned an unexpected response type.")
+        return data
+
+    def _get_list(self, path: str, *, signed: bool = False) -> list[dict[str, Any]]:
+        data = self._request_json(path, signed=signed)
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise BinanceAPIError("Binance Demo returned an unexpected list response.")
         return data
 
     def server_time(self) -> dict[str, Any]:
@@ -89,3 +97,9 @@ class BinanceDemoReadOnlyClient:
 
     def account(self) -> dict[str, Any]:
         return self._get("/fapi/v3/account", signed=True)
+
+    def open_orders(self) -> list[dict[str, Any]]:
+        return self._get_list("/fapi/v1/openOrders", signed=True)
+
+    def position_mode(self) -> dict[str, Any]:
+        return self._get("/fapi/v1/positionSide/dual", signed=True)
