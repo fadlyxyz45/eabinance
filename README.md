@@ -4,15 +4,20 @@ Independent Python project for developing and validating a Binance USDⓈ-M Futu
 
 ## Current scope
 
-This project is **read-only**:
+This project currently provides a **read-only Demo account client** and a pure position-management calculation:
 - Checks Demo server time and exchange metadata.
 - Signs private account-information GET requests.
-- Reports account trade permission, balances, non-zero positions, open-order counts, and position mode.
+- Reports account balances, non-zero positions, open-order counts, and position mode.
+- Calculates a trailing-stop price locking 75% of the maximum favorable gross price move for LONG and SHORT positions.
 - Includes mocked unit tests and GitHub Actions CI.
-- Provides manually triggered public connectivity and signed account preflight workflows.
 
-**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.**
-The Demo endpoint is fixed in code; there is no production endpoint override.
+**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.** The Demo endpoint is fixed in code; there is no production endpoint override.
+
+## Trailing-stop rule
+
+For LONG, the stop is entry + 75% of the maximum favorable move from entry. For SHORT, the stop is entry - 75% of the maximum favorable move from entry. The stop becomes active only after the position moves into profit. The caller must update it as the favorable extreme improves and round it to the symbol tick size before submitting an exchange order.
+
+The pure calculation uses Decimal and does not contact Binance. It locks 75% of **gross price profit**; commissions, funding, slippage, and tick rounding are not included. This calculation alone therefore does not guarantee 75% of net realized profit.
 
 ## Termux setup
 
@@ -45,9 +50,7 @@ eabinance-preflight
 
 ## GitHub Actions account preflight
 
-1. In repository **Settings → Secrets and variables → Actions**, add:
-   - `BINANCE_DEMO_API_KEY`
-   - `BINANCE_DEMO_API_SECRET`
+1. In repository **Settings → Secrets and variables → Actions**, add `BINANCE_DEMO_API_KEY` and `BINANCE_DEMO_API_SECRET`.
 2. Open **Actions → Binance Demo Read-only Account Preflight**.
 3. Select the trusted branch `feat/demo-readonly-preflight` and run the workflow.
 
@@ -59,8 +62,9 @@ Because this repository is public, only run this workflow from reviewed, trusted
 
 - The client is pinned to `https://demo-fapi.binance.com`; production URLs cannot be configured.
 - Redirects are blocked so the API-key header is not forwarded to another host.
-- Only GET requests are implemented.
-- The account preflight reads account information, open orders, and position mode. It never creates, changes, or cancels orders.
+- The exchange client implements only GET requests.
+- The account preflight never creates, changes, or cancels orders.
+- The trailing-stop module is arithmetic only and cannot submit or modify orders.
 - API errors are sanitized; credentials and signed request parameters are not printed.
 - Treat incomplete results or API errors as a failed preflight, not as trading readiness.
 
