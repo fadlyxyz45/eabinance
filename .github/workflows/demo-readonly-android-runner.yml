@@ -1,0 +1,79 @@
+name: Binance Demo Read-only Smoke (Android runner)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-readonly-smoke:
+    # Register the runner with the custom label android-proot-demo only after
+    # verifying that the device/account/network are eligible under Binance rules.
+    runs-on: [self-hosted, linux, ARM64, android-proot-demo]
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        run: |
+          python3 --version
+          python3 -c "import platform; print(platform.machine())"
+      - name: Install HTTP client
+        run: python3 -m pip install --user "requests>=2.32,<3"
+      - name: Check official Binance USD-M Futures Demo public endpoints
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 - <<'PY'
+          import platform
+          import requests
+
+          BASE_URL = "https://demo-fapi.binance.com"
+          print(f"runner architecture: {platform.machine()}")
+          session = requests.Session()
+
+          def get_json(path):
+              response = session.get(
+                  f"{BASE_URL}{path}",
+                  timeout=15,
+                  allow_redirects=False,
+              )
+              if response.status_code == 451:
+                  print("DEMO_SMOKE_BLOCKED: Binance returned HTTP 451.")
+                  print("Access is blocked upstream; no bypass will be attempted.")
+                  return None
+              if 300 <= response.status_code < 400:
+                  raise SystemExit(f"{path}: redirects are blocked")
+              response.raise_for_status()
+              try:
+                  payload = response.json()
+              except requests.exceptions.JSONDecodeError as exc:
+                  raise SystemExit(f"{path}: invalid JSON response") from exc
+              if not isinstance(payload, dict):
+                  raise SystemExit(f"{path}: expected a JSON object")
+              return payload
+
+          server = get_json("/fapi/v1/time")
+          if server is None:
+              print("connectivity: BLOCKED / UNVERIFIED")
+              print("account endpoint: NOT TESTED")
+              print("order endpoints: NOT CALLED")
+              raise SystemExit(0)
+          if not isinstance(server.get("serverTime"), int) or isinstance(server.get("serverTime"), bool):
+              raise SystemExit("serverTime is missing or invalid")
+
+          exchange = get_json("/fapi/v1/exchangeInfo")
+          if exchange is None:
+              print("connectivity: BLOCKED / UNVERIFIED")
+              print("account endpoint: NOT TESTED")
+              print("order endpoints: NOT CALLED")
+              raise SystemExit(0)
+          symbols = exchange.get("symbols")
+          if not isinstance(symbols, list) or not symbols:
+              raise SystemExit("exchangeInfo symbols list is missing or empty")
+
+          print("BINANCE USD-M FUTURES DEMO: reachable")
+          print(f"serverTime: {server['serverTime']}")
+          print(f"exchange symbols: {len(symbols)}")
+          print("account endpoint: NOT TESTED")
+          print("order endpoints: NOT CALLED")
+          PY
