@@ -161,3 +161,54 @@ def test_round_stop_uses_protective_tick_direction():
 
     assert _round_stop(price, tick, "LONG") == Decimal("0.165")
     assert _round_stop(price, tick, "SHORT") == Decimal("0.166")
+
+
+def test_small_long_profit_does_not_round_trailing_stop_through_mark(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="100.05")
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "TRAILING_STOP_UPDATED"
+    assert client.placed[0]["trigger_price"] == "100.0"
+    assert client.closed == []
+
+
+def test_small_short_profit_does_not_round_trailing_stop_through_mark(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+    )
+    client = FakeManagerClient(mark="99.95")
+    client.position_risk = lambda: [{
+        "symbol": "BTCUSDT", "positionAmt": "-0.5", "positionSide": "BOTH",
+        "entryPrice": "100", "markPrice": "99.95",
+    }]
+    client.orders[0]["side"] = "BUY"
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "TRAILING_STOP_UPDATED"
+    assert client.placed[0]["trigger_price"] == "100.0"
+    assert client.closed == []
+
+
+def test_genuinely_crossed_long_trailing_level_still_emergency_closes(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("110"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+    client = FakeManagerClient(mark="106")
+
+    with pytest.raises(Exception, match="trailing level has crossed MARK_PRICE"):
+        PositionManager(store).monitor(client)
+
+    assert client.placed == []
+    assert client.closed[0]["side"] == "SELL"
+    assert client.closed[0]["quantity"] == "0.5"
