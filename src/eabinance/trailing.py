@@ -8,9 +8,9 @@ from typing import Literal
 Direction = Literal["LONG", "SHORT"]
 
 
-def _decimal(value: Decimal | str | int | float, field: str) -> Decimal:
+def _decimal(value: Decimal | str | float, field: str) -> Decimal:
     if isinstance(value, bool):
-        raise ValueError(f"{field} must be a finite positive number.")
+        raise TypeError(f"{field} must be numeric.")
     try:
         result = Decimal(str(value))
     except (InvalidOperation, ValueError):
@@ -23,9 +23,9 @@ def _decimal(value: Decimal | str | int | float, field: str) -> Decimal:
 def trailing_stop_price(
     *,
     direction: Direction,
-    entry_price: Decimal | str | int | float,
-    best_price: Decimal | str | int | float,
-    lock_fraction: Decimal | str | int | float = Decimal("0.75"),
+    entry_price: Decimal | str | float,
+    best_price: Decimal | str | float,
+    lock_fraction: Decimal | str | float = Decimal("0.75"),
 ) -> Decimal | None:
     """Return the stop locking a fraction of peak favorable gross price profit.
 
