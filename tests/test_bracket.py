@@ -20,9 +20,9 @@ def test_bracket_uses_actual_fill_and_meets_net_two_to_one(direction):
         entry_fee_rate="0.0004",
         exit_fee_rate="0.0004",
     )
-    assert result["entry_price"] == Decimal("1000")
-    assert result["stop_distance"] == Decimal("3")
-    assert result["net_reward_risk"] >= Decimal("2")
+    assert result["entry_price"] == Decimal(1000)
+    assert result["stop_distance"] == Decimal(3)
+    assert result["net_reward_risk"] >= Decimal(2)
     if direction == "LONG":
         assert result["stop_loss"] < result["entry_price"] < result["take_profit"]
     else:
@@ -39,9 +39,9 @@ def test_larger_m15_median_range_sets_sl_distance():
         entry_fee_rate="0",
         exit_fee_rate="0",
     )
-    assert result["m5_median_range"] == Decimal("1")
-    assert result["m15_median_range"] == Decimal("3")
-    assert result["stop_distance"] == Decimal("3")
+    assert result["m5_median_range"] == Decimal(1)
+    assert result["m15_median_range"] == Decimal(3)
+    assert result["stop_distance"] == Decimal(3)
 
 
 @pytest.mark.parametrize("bad", [[], [(1, 1)] * 4, [(1, 1)] * 21])
