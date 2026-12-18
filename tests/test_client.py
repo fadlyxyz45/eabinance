@@ -148,6 +148,23 @@ def test_multi_assets_mode_is_a_signed_read_only_get():
     assert allow_redirects is False
 
 
+def test_symbol_config_reads_leverage_for_flat_symbol():
+    session = FakeSession(FakeResponse([{"symbol": "CYBERUSDT", "leverage": 20}]))
+    client = make_client(session)
+
+    assert client.symbol_config("CYBERUSDT") == [{"symbol": "CYBERUSDT", "leverage": 20}]
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/symbolConfig"
+    assert params["symbol"] == "CYBERUSDT"
+    assert "signature" in params
+    assert allow_redirects is False
+
+
+def test_symbol_config_rejects_invalid_symbol():
+    with pytest.raises(ValueError, match="symbol"):
+        make_client().symbol_config("cyberusdt")
+
+
 def test_position_mode_is_a_signed_read_only_get():
     session = FakeSession(FakeResponse({"dualSidePosition": True}))
     client = make_client(session)
@@ -244,6 +261,7 @@ def test_client_exposes_only_read_methods():
         "position_risk",
         "query_order",
         "server_time",
+        "symbol_config",
         "ticker_price",
     }
 
