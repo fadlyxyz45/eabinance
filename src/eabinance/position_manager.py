@@ -148,13 +148,15 @@ class PositionManager:
                     raise ExecutionError("Trailing manager only supports ONE-WAY position rows.")
                 open_positions[str(row["symbol"])] = row
 
-        orders = client.open_algo_orders()
-        exchange_info = client.exchange_info()
+        stored_states = self.store.all()
+        if not open_positions and not stored_states:
+            return []
         results: list[dict[str, Any]] = []
 
-        # A closed position must not leave stale close-all conditionals behind.
-        for symbol in set(self.store.all()) - set(open_positions):
-            for order in orders:
+        # Query only symbols with state/positions; the all-symbol endpoint has
+        # a substantially higher request weight.
+        for symbol in set(stored_states) - set(open_positions):
+            for order in client.open_algo_orders(symbol):
                 if order.get("symbol") == symbol and order.get("algoId") is not None:
                     if order.get("closePosition") is True:
                         client.cancel_algo_order(symbol=symbol, algo_id=int(order["algoId"]))
@@ -170,7 +172,8 @@ class PositionManager:
                 raise ExecutionError(f"{symbol} position risk lacks valid entryPrice/markPrice.")
 
             state = self.store.get(symbol)
-            stops = _active_stop_orders(orders, symbol, side)
+            symbol_orders = client.open_algo_orders(symbol)
+            stops = _active_stop_orders(symbol_orders, symbol, side)
             if state is None:
                 if not stops:
                     self._emergency_close(client, symbol, amount)
@@ -218,7 +221,7 @@ class PositionManager:
                 results.append({"symbol": symbol, "status": "INITIAL_STOP_RETAINED"})
                 continue
 
-            tick = _tick_size(exchange_info, symbol)
+            tick = _tick_size(client.exchange_info(), symbol)
             desired = _round_stop(desired, tick, direction)
             tighter = desired > state["stop_price"] if direction == "LONG" else desired < state["stop_price"]
             if not tighter:

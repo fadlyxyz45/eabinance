@@ -242,18 +242,24 @@ def execute_candidate(
             stop_price=bracket["stop_loss"],
         )
     except Exception as exc:
-        try:
-            for protective in (sl_order, tp_order):
-                if protective and protective.get("algoId") is not None:
+        cleanup_errors: list[str] = []
+        for protective in (sl_order, tp_order):
+            if protective and protective.get("algoId") is not None:
+                try:
                     client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
+                except Exception as cancel_exc:
+                    cleanup_errors.append(type(cancel_exc).__name__)
+        try:
             _emergency_close(client, symbol)
         except Exception as close_exc:
             raise ExecutionError(
                 f"{symbol} post-fill protection failed and emergency close also failed; "
-                "position may remain unprotected. Immediate manual intervention required."
+                f"protective-order cleanup errors={cleanup_errors}. "
+                "Position may remain unprotected; immediate manual intervention required."
             ) from close_exc
         raise ExecutionError(
-            f"{symbol} post-fill protection failed; emergency close was submitted."
+            f"{symbol} post-fill protection failed; emergency close was submitted. "
+            f"protective-order cleanup errors={cleanup_errors}."
         ) from exc
 
     return {
