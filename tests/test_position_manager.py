@@ -166,8 +166,8 @@ def test_round_stop_uses_protective_tick_direction():
 def test_small_long_profit_does_not_round_trailing_stop_through_mark(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="100.05")
 
@@ -181,8 +181,8 @@ def test_small_long_profit_does_not_round_trailing_stop_through_mark(tmp_path):
 def test_small_short_profit_does_not_round_trailing_stop_through_mark(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+        symbol="BTCUSDT", direction="SHORT", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(105),
     )
     client = FakeManagerClient(mark="99.95")
     client.position_risk = lambda: [{
@@ -201,8 +201,8 @@ def test_small_short_profit_does_not_round_trailing_stop_through_mark(tmp_path):
 def test_genuinely_crossed_long_trailing_level_still_emergency_closes(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("110"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(110), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="106")
 
@@ -216,8 +216,8 @@ def test_genuinely_crossed_long_trailing_level_still_emergency_closes(tmp_path):
 def test_missing_persisted_stop_adopts_confirmed_exchange_stop(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=9, stop_price=Decimal("94"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=9, stop_price=Decimal(94),
     )
     client = FakeManagerClient(mark="100", stop="96")
     client.orders[0]["algoId"] = 11
@@ -226,15 +226,15 @@ def test_missing_persisted_stop_adopts_confirmed_exchange_stop(tmp_path):
 
     assert result[0]["status"] == "INITIAL_STOP_RETAINED"
     assert store.get("BTCUSDT")["stop_algo_id"] == 11
-    assert store.get("BTCUSDT")["stop_price"] == Decimal("96")
+    assert store.get("BTCUSDT")["stop_price"] == Decimal(96)
     assert client.closed == []
 
 
 def test_untracked_tighter_exchange_stop_is_adopted_and_looser_stop_removed(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
     client = FakeManagerClient(mark="100", stop="95")
     client.orders.append({
@@ -247,7 +247,7 @@ def test_untracked_tighter_exchange_stop_is_adopted_and_looser_stop_removed(tmp_
 
     assert result[0]["status"] == "INITIAL_STOP_RETAINED"
     assert store.get("BTCUSDT")["stop_algo_id"] == 11
-    assert store.get("BTCUSDT")["stop_price"] == Decimal("98")
+    assert store.get("BTCUSDT")["stop_price"] == Decimal(98)
     assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
     assert [order["algoId"] for order in client.orders] == [11]
     assert client.closed == []
@@ -256,8 +256,8 @@ def test_untracked_tighter_exchange_stop_is_adopted_and_looser_stop_removed(tmp_
 def test_already_crossed_active_exchange_stop_triggers_emergency_close(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("105"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(105),
     )
     client = FakeManagerClient(mark="100", stop="105")
 
