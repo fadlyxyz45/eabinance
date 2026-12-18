@@ -112,6 +112,17 @@ def test_signed_account_request_uses_fixed_demo_endpoint_and_hmac():
     assert params["signature"] == expected
 
 
+def test_account_config_is_a_signed_get():
+    session = FakeSession(FakeResponse({"canTrade": True, "multiAssetsMargin": False}))
+    client = make_client(session)
+
+    assert client.account_config() == {"canTrade": True, "multiAssetsMargin": False}
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/accountConfig"
+    assert "signature" in params
+    assert allow_redirects is False
+
+
 def test_open_orders_is_a_signed_get_and_accepts_list_response():
     session = FakeSession(FakeResponse([{"symbol": "BTCUSDT", "status": "NEW"}]))
     client = make_client(session)
