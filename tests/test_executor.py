@@ -24,8 +24,11 @@ class FakeClient:
     def position_mode(self):
         return {"dualSidePosition": False}
 
+    def account_config(self):
+        return {"canTrade": True, "multiAssetsMargin": False}
+
     def account(self):
-        return {"canTrade": True, "positions": self.positions}
+        return {"positions": self.positions}
 
     def open_orders(self):
         return []
