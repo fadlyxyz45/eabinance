@@ -9,9 +9,10 @@ This project currently provides a **read-only Demo account client** and a pure p
 - Signs private account-information GET requests.
 - Reports account balances, non-zero positions, open-order counts, and position mode.
 - Calculates a volatility-based SL/TP bracket from the actual filled entry price using the larger median high-low range of up to 20 completed M5 and M15 candles; TP accounts for supplied entry and exit fee rates and targets net RR of at least 1:2.\n- Calculates a trailing-stop price locking 75% of the maximum favorable gross price move for LONG and SHORT positions.
+- Provides a pure global position-capacity guard: at most 3 non-zero positions across the entire USD-M Futures account; an available slot is returned only when the global count is below 3.
 - Includes mocked unit tests and GitHub Actions CI.
 
-**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.** The new bracket planner is calculation-only and does not fetch candles, read account-specific commission rates, or submit protective orders. The Demo endpoint is fixed in code; there is no production endpoint override.
+**Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.** The three-position capacity guard is currently a tested calculation module; it is not yet connected to an order-execution loop. The new bracket planner is calculation-only and does not fetch candles, read account-specific commission rates, or submit protective orders. The Demo endpoint is fixed in code; there is no production endpoint override.
 
 ## SL/TP bracket rule\n\nThe calculation-only bracket planner uses the actual average fill price as its entry anchor. It takes 5–20 completed candles for each of M5 and M15, calculates each timeframe's median high-low range, and uses the larger median as the SL distance. The stop is placed that distance from the actual entry. TP is solved for net reward/risk of at least 1:2 using caller-supplied entry and exit fee rates, then rounded outward to the symbol tick size. The caller must supply current exchange-validated candle data, fees, and tick size. No indicator is used.\n\n## Trailing-stop rule
 
