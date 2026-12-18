@@ -4,12 +4,12 @@ Independent Python project for developing and validating a Binance USDⓈ-M Futu
 
 ## Current scope
 
-This initial foundation is **read-only**:
+This project is **read-only**:
 - Checks Demo server time and exchange metadata.
-- Signs a private account-information `GET` request.
-- Reports basic account and open-position information.
+- Signs private account-information GET requests.
+- Reports account trade permission, balances, non-zero positions, open-order counts, and position mode.
 - Includes mocked unit tests and GitHub Actions CI.
-- Provides a manually triggered live smoke test for the public Demo endpoints.
+- Provides manually triggered public connectivity and signed account preflight workflows.
 
 **Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.**
 The Demo endpoint is fixed in code; there is no production endpoint override.
@@ -18,7 +18,7 @@ The Demo endpoint is fixed in code; there is no production endpoint override.
 
 ```bash
 pkg update -y
-pkg install python git unzip -y
+pkg install python git -y
 git clone https://github.com/fadlyxyz45/eabinance.git
 cd eabinance
 git switch feat/demo-readonly-preflight
@@ -43,23 +43,26 @@ Run the read-only account preflight:
 eabinance-preflight
 ```
 
-## Live Demo smoke test
+## GitHub Actions account preflight
 
-In GitHub, open **Actions → Binance Demo Read-only Smoke → Run workflow** on branch `feat/demo-readonly-preflight`.
+1. In repository **Settings → Secrets and variables → Actions**, add:
+   - `BINANCE_DEMO_API_KEY`
+   - `BINANCE_DEMO_API_SECRET`
+2. Open **Actions → Binance Demo Read-only Account Preflight**.
+3. Select the trusted branch `feat/demo-readonly-preflight` and run the workflow.
 
-This workflow calls only the public Demo endpoints:
-- `GET /fapi/v1/time`
-- `GET /fapi/v1/exchangeInfo`
+The workflow first probes only the public Demo endpoints. If either returns HTTP 451, it marks connectivity as blocked and does not use the credentials. If public connectivity succeeds, it performs signed GET-only account checks.
 
-It verifies reachability and response shape without API credentials. It does **not** call the private account endpoint or any order endpoint. The private account preflight must be run from an environment where the user has configured their own Demo credentials locally.
+Because this repository is public, only run this workflow from reviewed, trusted workflow code. Do not expose secrets to fork pull requests or untrusted branches. Use a dedicated Demo key with read-only permissions and no withdrawal permission.
 
 ## Safety
 
-- Use a dedicated Binance Demo API key with only the permissions needed for account reading.
-- Keep API credentials only in the local `.env` file.
-- Never enable withdrawal permissions.
-- The current client exposes GET methods only; it cannot submit or cancel orders.
-- Treat API errors and incomplete responses as a failed preflight; do not infer readiness to trade.
+- The client is pinned to `https://demo-fapi.binance.com`; production URLs cannot be configured.
+- Redirects are blocked so the API-key header is not forwarded to another host.
+- Only GET requests are implemented.
+- The account preflight reads account information, open orders, and position mode. It never creates, changes, or cancels orders.
+- API errors are sanitized; credentials and signed request parameters are not printed.
+- Treat incomplete results or API errors as a failed preflight, not as trading readiness.
 
 ## References
 
