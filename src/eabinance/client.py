@@ -68,6 +68,22 @@ class BinanceDemoReadOnlyClient:
             raise BinanceAPIError("Binance Demo GET failed at the transport layer.") from None
         return self._decode_response(response)
 
+    def _delete_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        signed = self._signed_params(params)
+        try:
+            response = self._session.delete(
+                f"{self._settings.base_url}{path}",
+                params=signed,
+                timeout=self._settings.timeout_seconds,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise BinanceAPIError("Binance Demo DELETE failed at the transport layer.") from None
+        data = self._decode_response(response)
+        if not isinstance(data, dict):
+            raise BinanceAPIError("Binance Demo returned an unexpected response type.")
+        return data
+
     def _post_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         signed = self._signed_params(params)
         try:
@@ -145,10 +161,16 @@ class BinanceDemoReadOnlyClient:
     def ticker_price(self, symbol: str) -> dict[str, Any]:
         return self._get("/fapi/v1/ticker/price", {"symbol": symbol})
 
-    def query_order(self, symbol: str, order_id: int) -> dict[str, Any]:
-        return self._get(
-            "/fapi/v1/order", {"symbol": symbol, "orderId": order_id}, signed=True
+    def query_order(
+        self, symbol: str, order_id: int | None = None, client_order_id: str | None = None
+    ) -> dict[str, Any]:
+        if (order_id is None) == (client_order_id is None):
+            raise ValueError("provide exactly one order identifier.")
+        params = {"symbol": symbol}
+        params["orderId" if order_id is not None else "origClientOrderId"] = (
+            order_id if order_id is not None else client_order_id
         )
+        return self._get("/fapi/v1/order", params, signed=True)
 
     def place_market_order(self, *, symbol: str, side: str, quantity: str, client_order_id: str) -> dict[str, Any]:
         if side not in {"BUY", "SELL"}:
@@ -187,8 +209,25 @@ class BinanceDemoReadOnlyClient:
         )
 
     def cancel_algo_order(self, *, symbol: str, algo_id: int) -> dict[str, Any]:
-        # DELETE is intentionally not exposed until a manager needs cancellation.
-        raise NotImplementedError("Algo-order cancellation is not enabled in this release.")
+        return self._delete_json(
+            "/fapi/v1/algoOrder", {"symbol": symbol, "algoId": algo_id}
+        )
+
+    def close_market_position(self, *, symbol: str, side: str, quantity: str, client_order_id: str) -> dict[str, Any]:
+        if side not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL.")
+        return self._post_json(
+            "/fapi/v1/order",
+            {
+                "symbol": symbol,
+                "side": side,
+                "type": "MARKET",
+                "quantity": quantity,
+                "reduceOnly": "true",
+                "newClientOrderId": client_order_id,
+                "newOrderRespType": "RESULT",
+            },
+        )
 
     def klines(self, symbol: str, interval: str, limit: int = 31) -> list[list[Any]]:
         if not symbol or not symbol.isalnum() or symbol != symbol.upper():
