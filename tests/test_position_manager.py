@@ -135,3 +135,21 @@ def test_short_trailing_stop_tightens_downward(tmp_path):
     result = PositionManager(store).monitor(client)
     assert result[0]["stop_price"] == "92.5"
     assert client.placed[0]["side"] == "BUY"
+
+
+
+def test_next_cycle_retries_cleanup_of_old_stop_after_cancel_failure(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = FakeManagerClient(mark="110", fail_cancel=True)
+    with pytest.raises(RuntimeError, match="cancel rejected"):
+        PositionManager(store).monitor(client)
+
+    client.fail_cancel = False
+    result = PositionManager(store).monitor(client)
+    assert result[0]["status"] == "STOP_UNCHANGED"
+    assert {o["algoId"] for o in client.orders} == {11}
+    assert client.canceled[-1] == {"symbol": "BTCUSDT", "algo_id": 10}

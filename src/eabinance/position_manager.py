@@ -46,9 +46,6 @@ class PositionStateStore:
         try:
             yield db
             db.commit()
-        except BaseException:
-            db.rollback()
-            raise
         finally:
             db.close()
 
@@ -220,6 +217,23 @@ class PositionManager:
                 raise ExecutionError(
                     f"{symbol} persisted protective stop is missing; reduce-only emergency close submitted."
                 )
+
+            # Retry cleanup after a previous old-stop cancellation failure.
+            for duplicate in stops:
+                duplicate_id = int(duplicate["algoId"])
+                if duplicate_id == state["stop_algo_id"]:
+                    continue
+                duplicate_price = Decimal(str(duplicate.get("triggerPrice", "0")))
+                is_looser = (
+                    duplicate_price <= state["stop_price"]
+                    if direction == "LONG"
+                    else duplicate_price >= state["stop_price"]
+                )
+                if not is_looser:
+                    raise ExecutionError(
+                        f"{symbol} has an untracked tighter STOP_MARKET; refusing to cancel it."
+                    )
+                client.cancel_algo_order(symbol=symbol, algo_id=duplicate_id)
 
             best = max(state["best_price"], mark) if direction == "LONG" else min(state["best_price"], mark)
             desired = trailing_stop_price(
