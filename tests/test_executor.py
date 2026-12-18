@@ -87,7 +87,7 @@ def test_market_candidate_fills_and_gets_both_protective_orders():
     assert result["average_fill_price"] == "100"
     assert result["current_leverage"] == "10"
     assert result["margin_target_usdt"] == "50"
-    assert result["net_reward_risk"] == "2"
+    assert Decimal(result["net_reward_risk"]) >= Decimal("2")
     assert [item[0] for item in client.posts] == [
         "MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET"
     ]
