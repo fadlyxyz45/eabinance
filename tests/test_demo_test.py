@@ -40,7 +40,7 @@ def test_demo_test_requires_clean_account():
     except ExecutionError as exc:
         assert "zero existing open positions" in str(exc)
     else:
-        raise AssertionError("existing position must block one-shot test")
+        raise AssertionError("existing position must block capacity test")
 
 
 def test_demo_test_requires_empty_conditional_orders():
@@ -48,6 +48,93 @@ def test_demo_test_requires_empty_conditional_orders():
     try:
         run_demo_test(client)
     except ExecutionError as exc:
+        assert "zero existing open positions" not in str(exc)
         assert "zero existing Algo Orders" in str(exc)
     else:
-        raise AssertionError("existing Algo Order must block one-shot test")
+        raise AssertionError("existing Algo Order must block capacity test")
+
+
+def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(monkeypatch):
+    import eabinance.demo_test as demo_test
+
+    client = FakeDemoTestClient()
+    candidates = [
+        {"symbol": "AAAUSDT", "direction": "LONG", "score": "0.9"},
+        {"symbol": "BBBUSDT", "direction": "SHORT", "score": "0.8"},
+        {"symbol": "CCCUSDT", "direction": "LONG", "score": "0.7"},
+        {"symbol": "DDDUSDT", "direction": "SHORT", "score": "0.6"},
+    ]
+    monkeypatch.setattr(
+        demo_test,
+        "scan_market",
+        lambda _client: {
+            "symbols_scanned": 744,
+            "selected_candidates": candidates,
+        },
+    )
+
+    def execute(_client, selected):
+        assert [item["symbol"] for item in selected] == [
+            "AAAUSDT", "BBBUSDT", "CCCUSDT"
+        ]
+        for index, item in enumerate(selected, start=1):
+            client.positions.append({
+                "symbol": item["symbol"],
+                "positionAmt": str(index),
+            })
+            client.algos.extend([
+                {
+                    "symbol": item["symbol"], "algoId": index * 10,
+                    "orderType": "STOP_MARKET", "algoStatus": "NEW",
+                    "closePosition": True,
+                },
+                {
+                    "symbol": item["symbol"], "algoId": index * 10 + 1,
+                    "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "NEW",
+                    "closePosition": True,
+                },
+            ])
+        return [
+            {"symbol": item["symbol"], "status": "FILLED_AND_PROTECTED"}
+            for item in selected
+        ]
+
+    class FakePositionManager:
+        def __init__(self):
+            pass
+
+        def monitor(self, _client):
+            return [{"status": "STOP_UNCHANGED"}]
+
+    monkeypatch.setattr(demo_test, "execute_candidates", execute)
+    monkeypatch.setattr(demo_test, "PositionManager", FakePositionManager)
+
+    result = run_demo_test(client)
+
+    assert result["status"] == "DEMO_POSITIONS_FILLED_AND_PROTECTED"
+    assert result["open_position_count"] == 3
+    assert result["remaining_position_slots"] == 0
+    assert len(result["execution_results"]) == 3
+    assert len(result["verified_open_positions"]) == 3
+
+
+def test_demo_test_does_not_run_manager_or_exceed_cap_when_no_candidates(monkeypatch):
+    import eabinance.demo_test as demo_test
+
+    client = FakeDemoTestClient()
+    monkeypatch.setattr(
+        demo_test,
+        "scan_market",
+        lambda _client: {"symbols_scanned": 744, "selected_candidates": []},
+    )
+    monkeypatch.setattr(
+        demo_test,
+        "execute_candidates",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("must not execute")),
+    )
+
+    result = run_demo_test(client)
+
+    assert result["status"] == "NO_SIGNAL"
+    assert result["order_submitted"] is False
+    assert result["open_position_count"] == 0
