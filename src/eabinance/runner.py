@@ -32,8 +32,10 @@ def main() -> int:
                 report["execution_results"] = execute_candidates(
                     client, report["selected_candidates"]
                 )
+                report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
                 report["execution_mode"] = "MARKET - DEMO ONLY"
             else:
+                report["execution"] = "NOT CALLED - READ ONLY"
                 report["execution_mode"] = "DISABLED - READ ONLY"
             print(json.dumps(report, indent=2), flush=True)
         except (BinanceAPIError, ExecutionError, ValueError, TypeError) as exc:
