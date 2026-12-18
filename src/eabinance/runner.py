@@ -1,4 +1,4 @@
-"""Continuous five-minute read-only market scanner entry point."""
+"""Continuous five-minute Binance USD-M Futures Demo scanner/runner."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import time
 
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
+from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.scanner import scan_market
 
 SCAN_INTERVAL_SECONDS = 300
@@ -15,20 +16,28 @@ SCAN_INTERVAL_SECONDS = 300
 
 def main() -> int:
     try:
-        client = BinanceDemoReadOnlyClient(Settings.from_env())
+        settings = Settings.from_env()
+        client = BinanceDemoReadOnlyClient(settings)
     except (ValueError, OSError) as exc:
         print(f"Scanner configuration failed: {exc}", file=sys.stderr)
         return 1
 
-    print("Starting Binance USD-M Futures DEMO read-only scanner; interval=300s.")
+    mode = "MARKET EXECUTION ENABLED (DEMO ONLY)" if settings.demo_order_execution_enabled else "READ-ONLY"
+    print(f"Starting Binance USD-M Futures DEMO scanner; interval=300s; mode={mode}.")
     while True:
         started = time.monotonic()
         try:
             report = scan_market(client)
+            if settings.demo_order_execution_enabled:
+                report["execution_results"] = execute_candidates(
+                    client, report["selected_candidates"]
+                )
+                report["execution_mode"] = "MARKET - DEMO ONLY"
+            else:
+                report["execution_mode"] = "DISABLED - READ ONLY"
             print(json.dumps(report, indent=2), flush=True)
-        except (BinanceAPIError, ValueError, TypeError) as exc:
-            # A failed/incomplete scan is never represented as a successful scan.
-            print(f"Scan failed; no candidates will be acted on: {exc}", file=sys.stderr, flush=True)
+        except (BinanceAPIError, ExecutionError, ValueError, TypeError) as exc:
+            print(f"Cycle failed; no further candidates will be acted on: {exc}", file=sys.stderr, flush=True)
         elapsed = time.monotonic() - started
         time.sleep(max(0.0, SCAN_INTERVAL_SECONDS - elapsed))
 
