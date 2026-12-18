@@ -24,6 +24,9 @@ class FakeClient:
     def position_mode(self):
         return {"dualSidePosition": False}
 
+    def multi_assets_mode(self):
+        return {"multiAssetsMargin": False}
+
     def account_config(self):
         return {"canTrade": True, "multiAssetsMargin": False}
 
