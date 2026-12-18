@@ -110,11 +110,18 @@ def execute_candidate(
     info = _symbol_info(exchange_info, symbol)
     step, min_qty, max_qty, tick, min_notional = _filters(info)
 
-    risk_rows = client.position_risk()
-    risk_row = next((row for row in risk_rows if row.get("symbol") == symbol), None)
-    if not risk_row:
-        raise ExecutionError(f"Cannot read current leverage for {symbol}.")
-    leverage = Decimal(str(risk_row["leverage"]))
+    symbol_configs = client.symbol_config(symbol)
+    symbol_config = next(
+        (row for row in symbol_configs if row.get("symbol") == symbol), None
+    )
+    if not symbol_config or symbol_config.get("leverage") is None:
+        raise ExecutionError(f"Cannot read configured leverage for {symbol}.")
+    try:
+        leverage = Decimal(str(symbol_config["leverage"]))
+    except Exception:
+        raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.") from None
+    if not leverage.is_finite() or leverage <= 0:
+        raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.")
     market_price = Decimal(str(client.ticker_price(symbol)["price"]))
     sizing = calculate_order_size(
         reference_price=market_price,
