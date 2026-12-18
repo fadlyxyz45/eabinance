@@ -25,7 +25,7 @@ class FakeClient:
         return {"dualSidePosition": False}
 
     def account(self):
-        return {"positions": self.positions}
+        return {"canTrade": True, "positions": self.positions}
 
     def open_orders(self):
         return []
