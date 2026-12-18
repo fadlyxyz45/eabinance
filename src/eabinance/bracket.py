@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from collections.abc import Sequence
 from statistics import median
-from typing import Literal, Sequence
+from typing import Literal
 
 Direction = Literal["LONG", "SHORT"]
 CandleRange = tuple[Decimal | str | float, Decimal | str | float]
@@ -56,7 +57,7 @@ def build_bracket(
     tick_size: Decimal | str | float,
     entry_fee_rate: Decimal | str | float,
     exit_fee_rate: Decimal | str | float,
-    reward_risk: Decimal | str | float = Decimal("2"),
+    reward_risk: Decimal | str | float = Decimal(2),
 ) -> dict[str, Decimal]:
     """Plan a simple bracket using completed M5/M15 candle ranges.
 
