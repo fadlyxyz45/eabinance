@@ -139,41 +139,73 @@ def execute_candidate(
     if entry.get("status") != "FILLED" or Decimal(str(entry.get("executedQty", "0"))) <= 0:
         raise ExecutionError(f"{symbol} MARKET order did not confirm a complete fill.")
 
+    executed_quantity = Decimal(str(entry.get("executedQty", "0")))
+    if executed_quantity <= 0:
+        raise ExecutionError(f"{symbol} MARKET order did not confirm any fill.")
+
     fill_price = Decimal(str(entry.get("avgPrice", "0")))
     if fill_price <= 0:
-        fill_price = Decimal(str(client.query_order(symbol, order_id=int(entry["orderId"]))["avgPrice"]))
+        try:
+            fill_price = Decimal(str(client.query_order(symbol, order_id=int(entry["orderId"]))["avgPrice"]))
+        except Exception as exc:
+            try:
+                _emergency_close(client, symbol)
+            except Exception as close_exc:
+                raise ExecutionError(
+                    f"{symbol} fill price unavailable and emergency close failed; "
+                    "position may remain unprotected."
+                ) from close_exc
+            raise ExecutionError(
+                f"{symbol} fill price unavailable; emergency close was submitted."
+            ) from exc
     if fill_price <= 0:
-        raise ExecutionError(f"{symbol} fill price is unavailable; position requires reconciliation.")
+        raise ExecutionError(f"{symbol} fill price is unavailable.")
 
-    commission = client.commission_rate(symbol)
-    fee = Decimal(str(commission["takerCommissionRate"]))
-    m5 = client.klines(risk_reference_symbol, "5m", 13)[:-1]
-    m15 = client.klines(risk_reference_symbol, "15m", 13)[:-1]
-    bracket = build_bracket(
-        direction=direction,
-        actual_entry_price=fill_price,
-        m5_candles=[(row[2], row[3]) for row in m5[-12:]],
-        m15_candles=[(row[2], row[3]) for row in m15[-12:]],
-        tick_size=tick,
-        entry_fee_rate=fee,
-        exit_fee_rate=fee,
-        reward_risk=Decimal("2"),
-    )
-    protective_side = "SELL" if direction == "LONG" else "BUY"
     sl_order: dict[str, Any] | None = None
     try:
+        commission = client.commission_rate(symbol)
+        fee = Decimal(str(commission["takerCommissionRate"]))
+        m5 = client.klines(risk_reference_symbol, "5m", 13)[:-1]
+        m15 = client.klines(risk_reference_symbol, "15m", 13)[:-1]
+        reference_price = Decimal(str(m15[-1][4]))
+        if reference_price <= 0:
+            raise ExecutionError("BTC reference candle close must be positive.")
+        # Transfer BTC volatility as a percentage to the selected contract's price scale.
+        m5_ranges = []
+        for row in m5[-12:]:
+            distance = fill_price * (Decimal(str(row[2])) - Decimal(str(row[3]))) / reference_price
+            m5_ranges.append((fill_price + distance / 2, fill_price - distance / 2))
+        m15_ranges = []
+        for row in m15[-12:]:
+            distance = fill_price * (Decimal(str(row[2])) - Decimal(str(row[3]))) / reference_price
+            m15_ranges.append((fill_price + distance / 2, fill_price - distance / 2))
+        bracket = build_bracket(
+            direction=direction,
+            actual_entry_price=fill_price,
+            m5_candles=m5_ranges,
+            m15_candles=m15_ranges,
+            tick_size=tick,
+            entry_fee_rate=fee,
+            exit_fee_rate=fee,
+            reward_risk=Decimal("2"),
+        )
+        protective_side = "SELL" if direction == "LONG" else "BUY"
         sl_order = client.place_algo_order(
             symbol=symbol,
             side=protective_side,
             order_type="STOP_MARKET",
             trigger_price=format(bracket["stop_loss"], "f"),
         )
+        if sl_order.get("algoStatus") not in (None, "NEW"):
+            raise ExecutionError(f"{symbol} STOP_MARKET was not accepted as NEW.")
         tp_order = client.place_algo_order(
             symbol=symbol,
             side=protective_side,
             order_type="TAKE_PROFIT_MARKET",
             trigger_price=format(bracket["take_profit"], "f"),
         )
+        if tp_order.get("algoStatus") not in (None, "NEW"):
+            raise ExecutionError(f"{symbol} TAKE_PROFIT_MARKET was not accepted as NEW.")
     except Exception as exc:
         try:
             if sl_order and sl_order.get("algoId") is not None:
@@ -181,11 +213,11 @@ def execute_candidate(
             _emergency_close(client, symbol)
         except Exception as close_exc:
             raise ExecutionError(
-                f"{symbol} protective order failed and emergency close also failed; "
+                f"{symbol} post-fill protection failed and emergency close also failed; "
                 "position may remain unprotected. Immediate manual intervention required."
             ) from close_exc
         raise ExecutionError(
-            f"{symbol} protective order failed; emergency close was submitted."
+            f"{symbol} post-fill protection failed; emergency close was submitted."
         ) from exc
 
     return {
@@ -193,7 +225,7 @@ def execute_candidate(
         "direction": direction,
         "status": "FILLED_AND_PROTECTED",
         "order_id": entry.get("orderId"),
-        "executed_quantity": str(entry["executedQty"]),
+        "executed_quantity": str(executed_quantity),
         "average_fill_price": str(fill_price),
         "current_leverage": str(leverage),
         "margin_target_usdt": str(sizing["margin"]),
