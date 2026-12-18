@@ -137,6 +137,17 @@ def test_open_orders_is_a_signed_get_and_accepts_list_response():
     assert allow_redirects is False
 
 
+def test_multi_assets_mode_is_a_signed_read_only_get():
+    session = FakeSession(FakeResponse({"multiAssetsMargin": False}))
+    client = make_client(session)
+
+    assert client.multi_assets_mode() == {"multiAssetsMargin": False}
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/multiAssetsMargin"
+    assert "signature" in params
+    assert allow_redirects is False
+
+
 def test_position_mode_is_a_signed_read_only_get():
     session = FakeSession(FakeResponse({"dualSidePosition": True}))
     client = make_client(session)
