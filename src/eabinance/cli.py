@@ -52,6 +52,7 @@ def main() -> int:
         account_positions = _require_list(account, "positions")
         open_orders = client.open_orders()
         position_mode = client.position_mode()
+        multi_assets_mode = client.multi_assets_mode()
 
         usdt_assets = []
         for item in assets:
@@ -95,7 +96,7 @@ def main() -> int:
             "exchange_symbols": len(symbols),
             "authentication": "OK",
             "can_trade": account_config.get("canTrade"),
-            "multi_assets_margin": account_config.get("multiAssetsMargin"),
+            "multi_assets_margin": multi_assets_mode.get("multiAssetsMargin"),
             "available_balance": account.get("availableBalance"),
             "total_wallet_balance": account.get("totalWalletBalance"),
             "usdt_assets": usdt_assets,
