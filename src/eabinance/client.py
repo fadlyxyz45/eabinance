@@ -163,6 +163,12 @@ class BinanceDemoReadOnlyClient:
     def position_risk(self) -> list[dict[str, Any]]:
         return self._get_list("/fapi/v3/positionRisk", signed=True)
 
+    def symbol_config(self, symbol: str) -> list[dict[str, Any]]:
+        """Read configured leverage for a symbol, including when it has no position."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
+        return self._get_list("/fapi/v1/symbolConfig", {"symbol": symbol}, signed=True)
+
     def commission_rate(self, symbol: str) -> dict[str, Any]:
         return self._get("/fapi/v1/commissionRate", {"symbol": symbol}, signed=True)
 
