@@ -26,11 +26,25 @@ class FakeSession:
     def __init__(self, response=None, error=None):
         self.headers = {}
         self.calls = []
+        self.post_calls = []
+        self.delete_calls = []
         self.response = response if response is not None else FakeResponse()
         self.error = error
 
     def get(self, url, params=None, timeout=None, allow_redirects=True):
         self.calls.append((url, params, timeout, allow_redirects))
+        if self.error:
+            raise self.error
+        return self.response
+
+    def post(self, url, data=None, timeout=None, allow_redirects=True):
+        self.post_calls.append((url, data, timeout, allow_redirects))
+        if self.error:
+            raise self.error
+        return self.response
+
+    def delete(self, url, params=None, timeout=None, allow_redirects=True):
+        self.delete_calls.append((url, params, timeout, allow_redirects))
         if self.error:
             raise self.error
         return self.response
@@ -193,9 +207,59 @@ def test_client_exposes_only_read_methods():
     }
     assert public_methods == {
         "account",
+        "cancel_algo_order",
+        "close_market_position",
+        "commission_rate",
         "exchange_info",
         "klines",
+        "open_algo_orders",
         "open_orders",
+        "place_algo_order",
+        "place_market_order",
         "position_mode",
+        "position_risk",
+        "query_order",
         "server_time",
+        "ticker_price",
     }
+
+
+
+def test_market_order_is_signed_post_to_fixed_demo_endpoint():
+    session = FakeSession(FakeResponse({"orderId": 7, "status": "FILLED"}))
+    client = make_client(session)
+    result = client.place_market_order(
+        symbol="BTCUSDT", side="BUY", quantity="0.01", client_order_id="test-entry-1"
+    )
+    assert result["status"] == "FILLED"
+    url, data, _, allow_redirects = session.post_calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/order"
+    assert data["type"] == "MARKET"
+    assert data["side"] == "BUY"
+    assert data["newClientOrderId"] == "test-entry-1"
+    assert data["signature"]
+    assert allow_redirects is False
+
+
+def test_protective_orders_use_new_algo_service():
+    session = FakeSession(FakeResponse({"algoId": 99, "algoStatus": "NEW"}))
+    client = make_client(session)
+    client.place_algo_order(
+        symbol="BTCUSDT", side="SELL", order_type="STOP_MARKET", trigger_price="90000"
+    )
+    url, data, _, _ = session.post_calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/algoOrder"
+    assert data["algoType"] == "CONDITIONAL"
+    assert data["type"] == "STOP_MARKET"
+    assert data["closePosition"] == "true"
+
+
+def test_algo_cancel_uses_signed_delete():
+    session = FakeSession(FakeResponse({"algoId": 99}))
+    client = make_client(session)
+    client.cancel_algo_order(symbol="BTCUSDT", algo_id=99)
+    url, params, _, allow_redirects = session.delete_calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/algoOrder"
+    assert params["algoId"] == 99
+    assert params["signature"]
+    assert allow_redirects is False
