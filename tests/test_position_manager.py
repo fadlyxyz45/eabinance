@@ -184,7 +184,7 @@ def test_small_short_profit_does_not_round_trailing_stop_through_mark(tmp_path):
         symbol="BTCUSDT", direction="SHORT", entry_price=Decimal(100),
         best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(105),
     )
-    client = FakeManagerClient(mark="99.95")
+    client = FakeManagerClient(mark="99.95", stop="105")
     client.position_risk = lambda: [{
         "symbol": "BTCUSDT", "positionAmt": "-0.5", "positionSide": "BOTH",
         "entryPrice": "100", "markPrice": "99.95",
