@@ -57,7 +57,7 @@ Run the continuous all-pair M5/M15 scanner (one scan cycle every five minutes):
 eabinance-scan
 ```
 
-The scanner uses a provisional 5% minimum absolute taker-volume delta ratio on each timeframe, requires candle-direction agreement, and ranks aligned signals with 40% M5 / 60% M15 weighting. These are explicit initial filters for Demo observation, not a proven profitability claim.
+The scanner uses Binance Kline taker-buy base volume to estimate delta (taker-buy volume minus estimated taker-sell volume), a provisional 5% minimum absolute delta ratio on each timeframe, and candle-direction agreement. It ranks aligned signals with 40% M5 / 60% M15 weighting over the latest 12 completed candles per timeframe. This is a candle-derived taker-volume proxy, not a full depth-of-market order book or trade-by-trade footprint feed. Thresholds are initial Demo-observation filters, not validated profitability claims.
 
 ## GitHub Actions account preflight
 
