@@ -89,6 +89,12 @@ class BinanceDemoReadOnlyClient:
             raise BinanceAPIError("Binance Demo returned an unexpected list response.")
         return data
 
+    def _get_rows(self, path: str, params: dict[str, Any]) -> list[list[Any]]:
+        data = self._request_json(path, params)
+        if not isinstance(data, list) or any(not isinstance(row, list) for row in data):
+            raise BinanceAPIError("Binance Demo returned an unexpected rows response.")
+        return data
+
     def server_time(self) -> dict[str, Any]:
         return self._get("/fapi/v1/time")
 
@@ -103,3 +109,15 @@ class BinanceDemoReadOnlyClient:
 
     def position_mode(self) -> dict[str, Any]:
         return self._get("/fapi/v1/positionSide/dual", signed=True)
+
+    def klines(self, symbol: str, interval: str, limit: int = 31) -> list[list[Any]]:
+        """Fetch public USD-M Futures candles; no account mutation is possible."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
+        if interval not in {"5m", "15m"}:
+            raise ValueError("interval must be 5m or 15m.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 5 <= limit <= 1500:
+            raise ValueError("limit must be an integer between 5 and 1500.")
+        return self._get_rows(
+            "/fapi/v1/klines", {"symbol": symbol, "interval": interval, "limit": limit}
+        )
