@@ -84,6 +84,9 @@ def execute_candidate(
     mode = client.position_mode()
     if mode.get("dualSidePosition") is not False:
         raise ExecutionError("Execution requires Binance ONE-WAY position mode.")
+    multi_assets = client.multi_assets_mode()
+    if multi_assets.get("multiAssetsMargin") is not False:
+        raise ExecutionError("Execution requires Binance Multi-Assets Mode OFF.")
 
     account_config = client.account_config()
     if account_config.get("canTrade") is not True:
