@@ -16,9 +16,13 @@ def _positive(value: Decimal | str | float, field: str, *, allow_zero: bool = Fa
     try:
         number = Decimal(str(value))
     except (InvalidOperation, ValueError):
-        raise ValueError(f"{field} must be a finite {'non-negative' if allow_zero else 'positive'} number.") from None
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ValueError(
+            f"{field} must be a finite {qualifier} number."
+        ) from None
     if not number.is_finite() or number < 0 or (number == 0 and not allow_zero):
-        raise ValueError(f"{field} must be a finite {'non-negative' if allow_zero else 'positive'} number.")
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{field} must be a finite {qualifier} number.")
     return number
 
 
