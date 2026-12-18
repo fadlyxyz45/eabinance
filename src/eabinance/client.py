@@ -156,6 +156,10 @@ class BinanceDemoReadOnlyClient:
     def position_mode(self) -> dict[str, Any]:
         return self._get("/fapi/v1/positionSide/dual", signed=True)
 
+    def multi_assets_mode(self) -> dict[str, Any]:
+        """Read whether USD-M Futures Multi-Assets Mode is enabled."""
+        return self._get("/fapi/v1/multiAssetsMargin", signed=True)
+
     def position_risk(self) -> list[dict[str, Any]]:
         return self._get_list("/fapi/v3/positionRisk", signed=True)
 
