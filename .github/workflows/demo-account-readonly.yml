@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   public-connectivity:
+    if: github.ref == 'refs/heads/feat/demo-readonly-preflight'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -17,25 +18,39 @@ jobs:
         id: probe
         run: |
           python - <<'PY'
+          import json
           import os
-          import requests
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
 
           base = "https://demo-fapi.binance.com"
           for path in ("/fapi/v1/time", "/fapi/v1/exchangeInfo"):
+              request = Request(base + path, headers={"User-Agent": "eabinance-readonly-preflight"})
               try:
-                  response = requests.get(base + path, timeout=15, allow_redirects=False)
-              except requests.RequestException:
+                  with urlopen(request, timeout=15) as response:
+                      status = response.status
+                      body = response.read()
+              except HTTPError as error:
+                  status = error.code
+                  body = error.read()
+              except (URLError, TimeoutError, OSError):
                   raise SystemExit(f"CONNECTIVITY_UNVERIFIED: {path}: transport error")
-              print(f"{path}: HTTP {response.status_code}")
-              if response.status_code == 451:
+
+              print(f"{path}: HTTP {status}")
+              if status == 451:
                   print("BLOCKED: upstream returned HTTP 451; credentials will not be used.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                       output.write("blocked=true\n")
                   raise SystemExit(0)
-              if response.status_code != 200:
-                  raise SystemExit(f"Public Demo endpoint failed: HTTP {response.status_code}")
-              if not isinstance(response.json(), dict):
+              if status != 200:
+                  raise SystemExit(f"Public Demo endpoint failed: HTTP {status}")
+              try:
+                  payload = json.loads(body)
+              except (UnicodeDecodeError, json.JSONDecodeError):
+                  raise SystemExit(f"Public Demo endpoint returned invalid JSON: {path}")
+              if not isinstance(payload, dict):
                   raise SystemExit(f"Public Demo endpoint returned unexpected JSON: {path}")
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write("blocked=false\n")
           print("Public Demo connectivity: OK")
@@ -43,7 +58,7 @@ jobs:
 
   account-readonly:
     needs: public-connectivity
-    if: needs.public-connectivity.outputs.blocked != 'true'
+    if: github.ref == 'refs/heads/feat/demo-readonly-preflight' && needs.public-connectivity.outputs.blocked != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
