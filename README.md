@@ -9,6 +9,7 @@ This initial foundation is **read-only**:
 - Signs a private account-information `GET` request.
 - Reports basic account and open-position information.
 - Includes mocked unit tests and GitHub Actions CI.
+- Provides a manually triggered live smoke test for the public Demo endpoints.
 
 **Order placement, cancellation, transfers, leverage changes, and live trading are not implemented.**
 The Demo endpoint is fixed in code; there is no production endpoint override.
@@ -41,6 +42,16 @@ Run the read-only account preflight:
 ```bash
 eabinance-preflight
 ```
+
+## Live Demo smoke test
+
+In GitHub, open **Actions → Binance Demo Read-only Smoke → Run workflow** on branch `feat/demo-readonly-preflight`.
+
+This workflow calls only the public Demo endpoints:
+- `GET /fapi/v1/time`
+- `GET /fapi/v1/exchangeInfo`
+
+It verifies reachability and response shape without API credentials. It does **not** call the private account endpoint or any order endpoint. The private account preflight must be run from an environment where the user has configured their own Demo credentials locally.
 
 ## Safety
 
