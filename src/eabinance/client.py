@@ -1,8 +1,8 @@
-"""Minimal read-only USD-M Futures Demo REST client.
+"""Binance USD-M Futures Demo REST client with constrained trade operations.
 
-Only GET operations are exposed. Redirects are blocked to prevent forwarding
-the API-key header to another host. No trading or account-mutation endpoint
-is implemented.
+The endpoint is pinned to Demo. Only explicitly defined account reads, MARKET
+entry, and conditional protective-order operations are exposed. Redirects are
+blocked and API errors never include signed parameters or response bodies.
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ class BinanceAPIError(RuntimeError):
 
 
 class BinanceDemoReadOnlyClient:
+    """Demo-only client. The historical class name is retained for compatibility."""
+
     def __init__(
         self,
         settings: Settings,
@@ -35,6 +37,18 @@ class BinanceDemoReadOnlyClient:
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         self._session.headers.update({"X-MBX-APIKEY": settings.api_key})
 
+    def _signed_params(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        query = dict(params or {})
+        query["recvWindow"] = self._settings.recv_window_ms
+        query["timestamp"] = self._clock_ms()
+        payload = urlencode(query)
+        query["signature"] = hmac.new(
+            self._settings.api_secret.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return query
+
     def _request_json(
         self,
         path: str,
@@ -42,17 +56,7 @@ class BinanceDemoReadOnlyClient:
         *,
         signed: bool = False,
     ) -> Any:
-        query = dict(params or {})
-        if signed:
-            query["recvWindow"] = self._settings.recv_window_ms
-            query["timestamp"] = self._clock_ms()
-            payload = urlencode(query)
-            query["signature"] = hmac.new(
-                self._settings.api_secret.encode("utf-8"),
-                payload.encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
-
+        query = self._signed_params(params) if signed else dict(params or {})
         try:
             response = self._session.get(
                 f"{self._settings.base_url}{path}",
@@ -61,30 +65,48 @@ class BinanceDemoReadOnlyClient:
                 allow_redirects=False,
             )
         except requests.RequestException:
-            raise BinanceAPIError(
-                "Binance Demo request failed at the transport layer."
-            ) from None
+            raise BinanceAPIError("Binance Demo GET failed at the transport layer.") from None
+        return self._decode_response(response)
 
+    def _post_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        signed = self._signed_params(params)
+        try:
+            response = self._session.post(
+                f"{self._settings.base_url}{path}",
+                data=signed,
+                timeout=self._settings.timeout_seconds,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise BinanceAPIError(
+                "Binance Demo POST outcome is unknown; reconcile order state before retrying."
+            ) from None
+        data = self._decode_response(response)
+        if not isinstance(data, dict):
+            raise BinanceAPIError("Binance Demo returned an unexpected response type.")
+        return data
+
+    @staticmethod
+    def _decode_response(response: requests.Response) -> Any:
         if 300 <= response.status_code < 400:
             raise BinanceAPIError(
                 f"Binance Demo returned HTTP {response.status_code}; redirects are blocked."
             )
         if not response.ok:
             raise BinanceAPIError(f"Binance Demo returned HTTP {response.status_code}.")
-
         try:
             return response.json()
         except ValueError:
             raise BinanceAPIError("Binance Demo returned invalid JSON.") from None
 
-    def _get(self, path: str, *, signed: bool = False) -> dict[str, Any]:
-        data = self._request_json(path, signed=signed)
+    def _get(self, path: str, params: dict[str, Any] | None = None, *, signed: bool = False) -> dict[str, Any]:
+        data = self._request_json(path, params, signed=signed)
         if not isinstance(data, dict):
             raise BinanceAPIError("Binance Demo returned an unexpected response type.")
         return data
 
-    def _get_list(self, path: str, *, signed: bool = False) -> list[dict[str, Any]]:
-        data = self._request_json(path, signed=signed)
+    def _get_list(self, path: str, params: dict[str, Any] | None = None, *, signed: bool = False) -> list[dict[str, Any]]:
+        data = self._request_json(path, params, signed=signed)
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
             raise BinanceAPIError("Binance Demo returned an unexpected list response.")
         return data
@@ -107,11 +129,68 @@ class BinanceDemoReadOnlyClient:
     def open_orders(self) -> list[dict[str, Any]]:
         return self._get_list("/fapi/v1/openOrders", signed=True)
 
+    def open_algo_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        params = {"symbol": symbol} if symbol else None
+        return self._get_list("/fapi/v1/openAlgoOrders", params, signed=True)
+
     def position_mode(self) -> dict[str, Any]:
         return self._get("/fapi/v1/positionSide/dual", signed=True)
 
+    def position_risk(self) -> list[dict[str, Any]]:
+        return self._get_list("/fapi/v3/positionRisk", signed=True)
+
+    def commission_rate(self, symbol: str) -> dict[str, Any]:
+        return self._get("/fapi/v1/commissionRate", {"symbol": symbol}, signed=True)
+
+    def ticker_price(self, symbol: str) -> dict[str, Any]:
+        return self._get("/fapi/v1/ticker/price", {"symbol": symbol})
+
+    def query_order(self, symbol: str, order_id: int) -> dict[str, Any]:
+        return self._get(
+            "/fapi/v1/order", {"symbol": symbol, "orderId": order_id}, signed=True
+        )
+
+    def place_market_order(self, *, symbol: str, side: str, quantity: str, client_order_id: str) -> dict[str, Any]:
+        if side not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL.")
+        return self._post_json(
+            "/fapi/v1/order",
+            {
+                "symbol": symbol,
+                "side": side,
+                "type": "MARKET",
+                "quantity": quantity,
+                "newClientOrderId": client_order_id,
+                "newOrderRespType": "RESULT",
+            },
+        )
+
+    def place_algo_order(
+        self, *, symbol: str, side: str, order_type: str, trigger_price: str
+    ) -> dict[str, Any]:
+        if side not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL.")
+        if order_type not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise ValueError("unsupported protective order type.")
+        return self._post_json(
+            "/fapi/v1/algoOrder",
+            {
+                "algoType": "CONDITIONAL",
+                "symbol": symbol,
+                "side": side,
+                "type": order_type,
+                "triggerPrice": trigger_price,
+                "workingType": "MARK_PRICE",
+                "closePosition": "true",
+                "priceProtect": "TRUE",
+            },
+        )
+
+    def cancel_algo_order(self, *, symbol: str, algo_id: int) -> dict[str, Any]:
+        # DELETE is intentionally not exposed until a manager needs cancellation.
+        raise NotImplementedError("Algo-order cancellation is not enabled in this release.")
+
     def klines(self, symbol: str, interval: str, limit: int = 31) -> list[list[Any]]:
-        """Fetch public USD-M Futures candles; no account mutation is possible."""
         if not symbol or not symbol.isalnum() or symbol != symbol.upper():
             raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
         if interval not in {"5m", "15m"}:
