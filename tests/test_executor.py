@@ -1,0 +1,114 @@
+from decimal import Decimal
+
+import pytest
+
+from eabinance.executor import ExecutionError, execute_candidate
+
+
+def candle_rows():
+    rows = [
+        [i, "100", "102", "99", "101", "100", 0, "0", 10, "60", "0", "0"]
+        for i in range(13)
+    ]
+    return rows
+
+
+class FakeClient:
+    def __init__(self, *, fail_tp=False, positions=None):
+        self.fail_tp = fail_tp
+        self.positions = positions or []
+        self.posts = []
+        self.canceled = []
+        self.closed = []
+
+    def position_mode(self):
+        return {"dualSidePosition": False}
+
+    def account(self):
+        return {"positions": self.positions}
+
+    def open_orders(self):
+        return []
+
+    def open_algo_orders(self, symbol=None):
+        return []
+
+    def exchange_info(self):
+        return {
+            "symbols": [{
+                "symbol": "BTCUSDT",
+                "status": "TRADING",
+                "contractType": "PERPETUAL",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "1000"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                ],
+            }]
+        }
+
+    def position_risk(self):
+        if self.closed:
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        return [{"symbol": "BTCUSDT", "leverage": "10", "positionAmt": "0.5"}]
+
+    def ticker_price(self, symbol):
+        return {"symbol": symbol, "price": "100"}
+
+    def place_market_order(self, **kwargs):
+        self.posts.append(("MARKET", kwargs))
+        return {"orderId": 1, "status": "FILLED", "executedQty": "5", "avgPrice": "100"}
+
+    def commission_rate(self, symbol):
+        return {"takerCommissionRate": "0.0004"}
+
+    def klines(self, symbol, interval, limit):
+        return candle_rows()
+
+    def place_algo_order(self, **kwargs):
+        self.posts.append((kwargs["order_type"], kwargs))
+        if self.fail_tp and kwargs["order_type"] == "TAKE_PROFIT_MARKET":
+            raise RuntimeError("simulated TP rejection")
+        return {"algoId": 22 if kwargs["order_type"] == "STOP_MARKET" else 23}
+
+    def cancel_algo_order(self, **kwargs):
+        self.canceled.append(kwargs)
+        return {"algoId": kwargs["algo_id"]}
+
+    def close_market_position(self, **kwargs):
+        self.closed.append(kwargs)
+        return {"status": "FILLED"}
+
+
+def test_market_candidate_fills_and_gets_both_protective_orders():
+    client = FakeClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+    assert result["status"] == "FILLED_AND_PROTECTED"
+    assert result["average_fill_price"] == "100"
+    assert result["current_leverage"] == "10"
+    assert result["margin_target_usdt"] == "50"
+    assert result["net_reward_risk"] == "2"
+    assert [item[0] for item in client.posts] == [
+        "MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET"
+    ]
+
+
+def test_global_three_position_cap_prevents_market_order():
+    client = FakeClient(positions=[
+        {"symbol": "AUSDT", "positionAmt": "1"},
+        {"symbol": "BUSDT", "positionAmt": "-1"},
+        {"symbol": "CUSDT", "positionAmt": "2"},
+    ])
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "SHORT"})
+    assert result["status"] == "SKIPPED"
+    assert not client.posts
+
+
+def test_protective_order_failure_cancels_stop_and_emergency_closes():
+    client = FakeClient(fail_tp=True)
+    with pytest.raises(ExecutionError, match="emergency close was submitted"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 22}]
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+    assert client.closed[0]["quantity"] == "0.5"
