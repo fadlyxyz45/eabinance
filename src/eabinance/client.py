@@ -109,7 +109,43 @@ class BinanceDemoReadOnlyClient:
                 f"Binance Demo returned HTTP {response.status_code}; redirects are blocked."
             )
         if not response.ok:
-            raise BinanceAPIError(f"Binance Demo returned HTTP {response.status_code}.")
+            # Expose only Binance's documented error code and message.
+            # Never expose the raw response body or request authentication data.
+            code = None
+            message = None
+            try:
+                payload = response.json()
+            except (ValueError, TypeError):
+                payload = None
+
+            if isinstance(payload, dict):
+                raw_code = payload.get("code")
+                if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+                    code = str(raw_code)
+                elif (
+                    isinstance(raw_code, str)
+                    and len(raw_code) <= 32
+                    and raw_code.lstrip("-").isdigit()
+                ):
+                    code = raw_code
+
+                raw_message = payload.get("msg")
+                if isinstance(raw_message, str):
+                    safe_message = "".join(
+                        char if char.isprintable() else " "
+                        for char in raw_message
+                    )
+                    message = " ".join(safe_message.split())[:200]
+
+            detail = ""
+            if code is not None:
+                detail += f"; Binance code {code}"
+            if message:
+                detail += f"; message: {message}"
+
+            raise BinanceAPIError(
+                f"Binance Demo returned HTTP {response.status_code}{detail}."
+            )
         try:
             return response.json()
         except ValueError:

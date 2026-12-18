@@ -305,3 +305,43 @@ def test_algo_cancel_uses_signed_delete():
     assert params["algoId"] == 99
     assert params["signature"]
     assert allow_redirects is False
+
+
+def test_http_error_includes_safe_binance_code_and_message():
+    response = FakeResponse(
+        {"code": -1021, "msg": "Timestamp for this request was outside"},
+        status_code=400,
+    )
+    client = make_client(FakeSession(response))
+
+    with pytest.raises(BinanceAPIError) as exc:
+        client.server_time()
+
+    message = str(exc.value)
+    assert "HTTP 400" in message
+    assert "Binance code -1021" in message
+    assert "Timestamp for this request" in message
+
+
+def test_http_error_does_not_expose_other_response_fields():
+    response = FakeResponse(
+        {
+            "code": -2019,
+            "msg": "Margin is insufficient",
+            "apiKey": "sensitive-key",
+            "signature": "sensitive-signature",
+        },
+        status_code=400,
+    )
+    client = make_client(FakeSession(response))
+
+    with pytest.raises(BinanceAPIError) as exc:
+        client.server_time()
+
+    message = str(exc.value)
+    assert "Binance code -2019" in message
+    assert "Margin is insufficient" in message
+    assert "sensitive-key" not in message
+    assert "sensitive-signature" not in message
+    assert "apiKey" not in message
+    assert "signature" not in message
