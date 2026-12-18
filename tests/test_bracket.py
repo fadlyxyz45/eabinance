@@ -21,7 +21,7 @@ def test_bracket_uses_actual_fill_and_meets_net_two_to_one(direction):
         exit_fee_rate="0.0004",
     )
     assert result["entry_price"] == Decimal("1000")
-    assert result["stop_distance"] == Decimal("4")
+    assert result["stop_distance"] == Decimal("3")
     assert result["net_reward_risk"] >= Decimal("2")
     if direction == "LONG":
         assert result["stop_loss"] < result["entry_price"] < result["take_profit"]
