@@ -17,7 +17,7 @@ def count_open_positions(positions: Sequence[Mapping[str, Any]]) -> int:
             raise TypeError(f"positions[{index}] must be a mapping.")
         raw_amount = position.get("positionAmt", "0")
         if isinstance(raw_amount, bool):
-            raise ValueError(f"positions[{index}].positionAmt must be numeric.")
+            raise TypeError(f"positions[{index}].positionAmt must be numeric.")
         try:
             amount = Decimal(str(raw_amount))
         except (InvalidOperation, ValueError):
