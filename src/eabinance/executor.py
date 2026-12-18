@@ -1,0 +1,220 @@
+"""Controlled MARKET execution for the Binance USD-M Futures Demo account."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+from typing import Any
+
+from eabinance.bracket import build_bracket
+from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
+from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
+from eabinance.sizing import calculate_order_size
+
+
+class ExecutionError(RuntimeError):
+    """An entry or its required protective orders could not be completed safely."""
+
+
+def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
+    for item in exchange_info.get("symbols", []):
+        if isinstance(item, dict) and item.get("symbol") == symbol:
+            if item.get("status") != "TRADING" or item.get("contractType") != "PERPETUAL":
+                break
+            return item
+    raise ExecutionError(f"{symbol} is not an active perpetual contract.")
+
+
+def _filters(info: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
+    filters = {item.get("filterType"): item for item in info.get("filters", [])}
+    lot = filters.get("LOT_SIZE")
+    price = filters.get("PRICE_FILTER")
+    notional = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL")
+    if not isinstance(lot, dict) or not isinstance(price, dict):
+        raise ExecutionError("Exchange metadata is missing LOT_SIZE or PRICE_FILTER.")
+    min_notional = Decimal(str(notional.get("notional", notional.get("minNotional", "0")))) if notional else Decimal("0")
+    return (
+        Decimal(str(lot["stepSize"])),
+        Decimal(str(lot["minQty"])),
+        Decimal(str(lot["maxQty"])),
+        Decimal(str(price["tickSize"])),
+        min_notional,
+    )
+
+
+def _position_for_symbol(positions: list[dict[str, Any]], symbol: str) -> dict[str, Any] | None:
+    return next(
+        (
+            row for row in positions
+            if row.get("symbol") == symbol and Decimal(str(row.get("positionAmt", "0"))) != 0
+        ),
+        None,
+    )
+
+
+def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
+    row = _position_for_symbol(client.position_risk(), symbol)
+    if row is None:
+        return
+    amount = Decimal(str(row["positionAmt"]))
+    client.close_market_position(
+        symbol=symbol,
+        side="SELL" if amount > 0 else "BUY",
+        quantity=format(abs(amount), "f"),
+        client_order_id=f"safeclose-{uuid4().hex[:20]}",
+    )
+
+
+def execute_candidate(
+    client: BinanceDemoReadOnlyClient,
+    candidate: dict[str, Any],
+    *,
+    risk_reference_symbol: str = "BTCUSDT",
+) -> dict[str, Any]:
+    """Execute one aligned flow candidate with fixed margin and post-fill brackets.
+
+    SL distance is referenced to BTCUSDT completed M5/M15 ranges, while bracket
+    prices are anchored to the selected contract's actual average fill.
+    """
+    symbol = candidate.get("symbol")
+    direction = candidate.get("direction")
+    if not isinstance(symbol, str) or direction not in {"LONG", "SHORT"}:
+        raise ValueError("candidate must contain a valid symbol and LONG/SHORT direction.")
+
+    mode = client.position_mode()
+    if mode.get("dualSidePosition") is not False:
+        raise ExecutionError("Execution requires Binance ONE-WAY position mode.")
+
+    account = client.account()
+    positions = account.get("positions")
+    if not isinstance(positions, list):
+        raise ExecutionError("Account response is missing positions.")
+    if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "global position cap reached"}
+    if _position_for_symbol(positions, symbol):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "position already open on symbol"}
+
+    if any(row.get("symbol") == symbol for row in client.open_orders()):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "open regular order exists on symbol"}
+    if client.open_algo_orders(symbol):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "open conditional order exists on symbol"}
+
+    exchange_info = client.exchange_info()
+    info = _symbol_info(exchange_info, symbol)
+    step, min_qty, max_qty, tick, min_notional = _filters(info)
+
+    risk_rows = client.position_risk()
+    risk_row = next((row for row in risk_rows if row.get("symbol") == symbol), None)
+    if not risk_row:
+        raise ExecutionError(f"Cannot read current leverage for {symbol}.")
+    leverage = Decimal(str(risk_row["leverage"]))
+    market_price = Decimal(str(client.ticker_price(symbol)["price"]))
+    sizing = calculate_order_size(
+        reference_price=market_price,
+        current_leverage=leverage,
+        quantity_step=step,
+        min_quantity=min_qty,
+        max_quantity=max_qty,
+        min_notional=min_notional if min_notional > 0 else None,
+    )
+
+    order_side = "BUY" if direction == "LONG" else "SELL"
+    client_order_id = f"flow-{uuid4().hex[:24]}"
+    try:
+        entry = client.place_market_order(
+            symbol=symbol,
+            side=order_side,
+            quantity=format(sizing["quantity"], "f"),
+            client_order_id=client_order_id,
+        )
+    except BinanceAPIError:
+        # Never retry an uncertain MARKET submission; reconcile by its unique client ID.
+        try:
+            entry = client.query_order(symbol, client_order_id=client_order_id)
+        except BinanceAPIError:
+            raise ExecutionError(
+                f"{symbol} MARKET submission outcome is unknown; manual reconciliation required."
+            ) from None
+
+    if entry.get("status") != "FILLED" or Decimal(str(entry.get("executedQty", "0"))) <= 0:
+        raise ExecutionError(f"{symbol} MARKET order did not confirm a complete fill.")
+
+    fill_price = Decimal(str(entry.get("avgPrice", "0")))
+    if fill_price <= 0:
+        fill_price = Decimal(str(client.query_order(symbol, order_id=int(entry["orderId"]))["avgPrice"]))
+    if fill_price <= 0:
+        raise ExecutionError(f"{symbol} fill price is unavailable; position requires reconciliation.")
+
+    commission = client.commission_rate(symbol)
+    fee = Decimal(str(commission["takerCommissionRate"]))
+    m5 = client.klines(risk_reference_symbol, "5m", 13)[:-1]
+    m15 = client.klines(risk_reference_symbol, "15m", 13)[:-1]
+    bracket = build_bracket(
+        direction=direction,
+        actual_entry_price=fill_price,
+        m5_candles=[(row[2], row[3]) for row in m5[-12:]],
+        m15_candles=[(row[2], row[3]) for row in m15[-12:]],
+        tick_size=tick,
+        entry_fee_rate=fee,
+        exit_fee_rate=fee,
+        reward_risk=Decimal("2"),
+    )
+    protective_side = "SELL" if direction == "LONG" else "BUY"
+    sl_order: dict[str, Any] | None = None
+    try:
+        sl_order = client.place_algo_order(
+            symbol=symbol,
+            side=protective_side,
+            order_type="STOP_MARKET",
+            trigger_price=format(bracket["stop_loss"], "f"),
+        )
+        tp_order = client.place_algo_order(
+            symbol=symbol,
+            side=protective_side,
+            order_type="TAKE_PROFIT_MARKET",
+            trigger_price=format(bracket["take_profit"], "f"),
+        )
+    except Exception as exc:
+        try:
+            if sl_order and sl_order.get("algoId") is not None:
+                client.cancel_algo_order(symbol=symbol, algo_id=int(sl_order["algoId"]))
+            _emergency_close(client, symbol)
+        except Exception as close_exc:
+            raise ExecutionError(
+                f"{symbol} protective order failed and emergency close also failed; "
+                "position may remain unprotected. Immediate manual intervention required."
+            ) from close_exc
+        raise ExecutionError(
+            f"{symbol} protective order failed; emergency close was submitted."
+        ) from exc
+
+    return {
+        "symbol": symbol,
+        "direction": direction,
+        "status": "FILLED_AND_PROTECTED",
+        "order_id": entry.get("orderId"),
+        "executed_quantity": str(entry["executedQty"]),
+        "average_fill_price": str(fill_price),
+        "current_leverage": str(leverage),
+        "margin_target_usdt": str(sizing["margin"]),
+        "estimated_notional_usdt": str(sizing["estimated_notional"]),
+        "stop_loss": str(bracket["stop_loss"]),
+        "take_profit": str(bracket["take_profit"]),
+        "net_reward_risk": str(bracket["net_reward_risk"]),
+        "stop_algo_id": sl_order.get("algoId"),
+        "take_profit_algo_id": tp_order.get("algoId"),
+        "risk_reference_symbol": risk_reference_symbol,
+    }
+
+
+def execute_candidates(
+    client: BinanceDemoReadOnlyClient, candidates: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fill available slots sequentially, rechecking the account before every entry."""
+    results: list[dict[str, Any]] = []
+    for candidate in candidates:
+        positions = client.account().get("positions", [])
+        if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
+            break
+        results.append(execute_candidate(client, candidate))
+    return results
