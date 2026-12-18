@@ -14,7 +14,7 @@ Python bot foundation for Binance USD-M Futures Demo.
 - Places STOP_MARKET and TAKE_PROFIT_MARKET close-all orders through Binance's Algo Order endpoint.
 - If post-fill bracket preparation or placement fails, cancels any successfully placed stop and submits a reduce-only MARKET emergency close. A failed emergency close is surfaced as an urgent error; it is not hidden.
 - Persists per-position entry, best favorable MARK_PRICE, and active stop Algo ID in SQLite (`.runtime/position_state.sqlite3`, configurable with `POSITION_STATE_DB`).
-- Monitors open positions before each scan, tightens STOP_MARKET at 75% of the maximum favorable move, and rounds to the exchange tick size.
+- Monitors open positions every 30 seconds, independently of the five-minute market scan; tightens STOP_MARKET at 75% of the maximum favorable move and rounds to the exchange tick size.
 - Replaces a stop by placing and confirming the new close-all STOP_MARKET first, persisting its Algo ID, and only then canceling the old stop. A failed replacement leaves the previous stop active; a failed cancellation leaves both stops active.
 - Recovers state after restart from the exchange's open STOP_MARKET Algo Order. If an open position has no confirmed protective stop, it submits a reduce-only emergency MARKET close and blocks new entries for that cycle.
 
@@ -38,7 +38,7 @@ Each new position targets 50 USDT initial margin. Target notional is 50 USDT mul
 
 The initial SL distance uses the larger median range from up to 12 completed M5/M15 BTCUSDT candles, expressed as a percentage of BTCUSDT price and scaled to the selected contract's fill price. The stop and take-profit prices are anchored to the actual average fill. TP is solved for net reward/risk of at least 1:2 using current taker commission rates for entry and exit, then rounded outward to the symbol tick size.
 
-The trailing stop locks 75% of the maximum favorable gross price move: for LONG, entry + 75% of the favorable move; for SHORT, entry - 75%. The runtime manager observes Binance position-risk MARK_PRICE and manages the exchange STOP_MARKET Algo Order before each five-minute scan. SQLite state is durable across restarts. If trailing management fails, that cycle does not scan or open new positions.
+The trailing stop locks 75% of the maximum favorable gross price move: for LONG, entry + 75% of the favorable move; for SHORT, entry - 75%. The runtime manager observes Binance position-risk MARK_PRICE every 30 seconds and manages the exchange STOP_MARKET Algo Order independently of the five-minute scan. SQLite state is durable across restarts. If trailing management fails, that cycle does not scan or open new positions.
 
 ## Setup and tests
 
