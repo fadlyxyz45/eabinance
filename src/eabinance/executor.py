@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from uuid import uuid4
 from typing import Any
+from uuid import uuid4
 
 from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
@@ -32,7 +32,7 @@ def _filters(info: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal, Decimal, 
     notional = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL")
     if not isinstance(lot, dict) or not isinstance(price, dict):
         raise ExecutionError("Exchange metadata is missing LOT_SIZE or PRICE_FILTER.")
-    min_notional = Decimal(str(notional.get("notional", notional.get("minNotional", "0")))) if notional else Decimal("0")
+    min_notional = Decimal(str(notional.get("notional", notional.get("minNotional", "0")))) if notional else Decimal(0)
     return (
         Decimal(str(lot["stepSize"])),
         Decimal(str(lot["minQty"])),
@@ -206,7 +206,7 @@ def execute_candidate(
             tick_size=tick,
             entry_fee_rate=fee,
             exit_fee_rate=fee,
-            reward_risk=Decimal("2"),
+            reward_risk=Decimal(2),
         )
         protective_side = "SELL" if direction == "LONG" else "BUY"
         sl_order = client.place_algo_order(
