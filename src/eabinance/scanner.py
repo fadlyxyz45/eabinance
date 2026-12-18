@@ -16,7 +16,7 @@ def eligible_usdm_symbols(exchange_info: dict[str, Any]) -> list[str]:
     """Return all active USDT-margined perpetual contracts from exchangeInfo."""
     symbols = exchange_info.get("symbols")
     if not isinstance(symbols, list):
-        raise ValueError("exchangeInfo is missing its symbols list.")
+        raise TypeError("exchangeInfo is missing its symbols list.")
     eligible: list[str] = []
     for item in symbols:
         if not isinstance(item, dict):
@@ -47,7 +47,7 @@ def scan_market(
     account = client.account()
     positions = account.get("positions")
     if not isinstance(positions, list):
-        raise ValueError("account response is missing its positions list.")
+        raise TypeError("account response is missing its positions list.")
     slots = available_position_slots(positions, max_positions=MAX_OPEN_POSITIONS)
 
     candidates: list[dict[str, Any]] = []
