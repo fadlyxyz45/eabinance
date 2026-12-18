@@ -107,7 +107,10 @@ def run_demo_test(client: Any) -> dict[str, Any]:
 
     filled = [
         item for item in executions
-        if item.get("status") == "FILLED_AND_PROTECTED"
+        if item.get("status") in {
+            "FILLED_AND_PROTECTED",
+            "PARTIALLY_FILLED_AND_PROTECTED",
+        }
     ]
     return {
         "environment": "BINANCE USD-M FUTURES DEMO",
