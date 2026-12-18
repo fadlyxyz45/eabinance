@@ -19,7 +19,7 @@ class Settings:
     recv_window_ms: int = 5_000
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         load_dotenv()
         api_key = os.getenv("BINANCE_DEMO_API_KEY", "").strip()
         api_secret = os.getenv("BINANCE_DEMO_API_SECRET", "").strip()
