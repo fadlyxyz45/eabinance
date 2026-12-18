@@ -24,28 +24,52 @@ jobs:
           python - <<'PY'
           import requests
 
-          base_url = "https://demo-fapi.binance.com"
+          BASE_URL = "https://demo-fapi.binance.com"
           session = requests.Session()
 
           def get_json(path):
               response = session.get(
-                  f"{base_url}{path}",
+                  f"{BASE_URL}{path}",
                   timeout=15,
                   allow_redirects=False,
               )
+              if response.status_code == 451:
+                  print(
+                      "DEMO_SMOKE_BLOCKED: Binance returned HTTP 451. "
+                      "The GitHub-hosted runner is blocked by an upstream "
+                      "regional/legal access restriction; this is not an "
+                      "application test failure."
+                  )
+                  return None
               if 300 <= response.status_code < 400:
                   raise SystemExit(f"{path}: redirects are blocked")
               response.raise_for_status()
-              payload = response.json()
+              try:
+                  payload = response.json()
+              except requests.exceptions.JSONDecodeError as exc:
+                  raise SystemExit(f"{path}: invalid JSON response") from exc
               if not isinstance(payload, dict):
                   raise SystemExit(f"{path}: expected a JSON object")
               return payload
 
           server = get_json("/fapi/v1/time")
-          if not isinstance(server.get("serverTime"), int):
+          if server is None:
+              print("::warning::Public Demo smoke test BLOCKED by HTTP 451; connectivity remains unverified.")
+              print("account endpoint: NOT TESTED (credentials not provided)")
+              print("order endpoints: NOT CALLED")
+              raise SystemExit(0)
+          if (
+              not isinstance(server.get("serverTime"), int)
+              or isinstance(server.get("serverTime"), bool)
+          ):
               raise SystemExit("serverTime is missing or invalid")
 
           exchange = get_json("/fapi/v1/exchangeInfo")
+          if exchange is None:
+              print("::warning::Public Demo smoke test BLOCKED by HTTP 451; connectivity remains unverified.")
+              print("account endpoint: NOT TESTED (credentials not provided)")
+              print("order endpoints: NOT CALLED")
+              raise SystemExit(0)
           symbols = exchange.get("symbols")
           if not isinstance(symbols, list) or not symbols:
               raise SystemExit("exchangeInfo symbols list is missing or empty")
