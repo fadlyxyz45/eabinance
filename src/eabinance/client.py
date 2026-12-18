@@ -1,7 +1,8 @@
 """Minimal read-only USD-M Futures Demo REST client.
 
-Only GET operations are exposed. No order, cancel, transfer, or configuration
-mutation endpoint is implemented in this starter foundation.
+Only GET operations are exposed. Redirects are blocked to prevent forwarding
+the API-key header to another host. No trading or account-mutation endpoint
+is implemented.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from eabinance.config import Settings
 
 
 class BinanceAPIError(RuntimeError):
-    """Raised when Binance returns an unsuccessful HTTP response."""
+    """Raised when Binance returns an unsuccessful or invalid API response."""
 
 
 class BinanceDemoReadOnlyClient:
@@ -30,7 +31,7 @@ class BinanceDemoReadOnlyClient:
         clock_ms: Callable[[], int] | None = None,
     ) -> None:
         self._settings = settings
-        self._session = session or requests.Session()
+        self._session = session if session is not None else requests.Session()
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         self._session.headers.update({"X-MBX-APIKEY": settings.api_key})
 
@@ -40,7 +41,7 @@ class BinanceDemoReadOnlyClient:
         params: dict[str, Any] | None = None,
         *,
         signed: bool = False,
-    ) -> Any:
+    ) -> dict[str, Any]:
         query = dict(params or {})
         if signed:
             query["recvWindow"] = self._settings.recv_window_ms
@@ -52,17 +53,33 @@ class BinanceDemoReadOnlyClient:
                 hashlib.sha256,
             ).hexdigest()
 
-        response = self._session.get(
-            f"{self._settings.base_url}{path}",
-            params=query or None,
-            timeout=self._settings.timeout_seconds,
-        )
-        if not response.ok:
-            # Avoid logging request URLs or headers, which may contain signed data.
-            raise BinanceAPIError(
-                f"Binance Demo returned HTTP {response.status_code}: {response.text[:300]}"
+        try:
+            response = self._session.get(
+                f"{self._settings.base_url}{path}",
+                params=query or None,
+                timeout=self._settings.timeout_seconds,
+                allow_redirects=False,
             )
-        return response.json()
+        except requests.RequestException:
+            raise BinanceAPIError(
+                "Binance Demo request failed at the transport layer."
+            ) from None
+
+        if 300 <= response.status_code < 400:
+            raise BinanceAPIError(
+                f"Binance Demo returned HTTP {response.status_code}; redirects are blocked."
+            )
+        if not response.ok:
+            raise BinanceAPIError(f"Binance Demo returned HTTP {response.status_code}.")
+
+        try:
+            data = response.json()
+        except ValueError:
+            raise BinanceAPIError("Binance Demo returned invalid JSON.") from None
+
+        if not isinstance(data, dict):
+            raise BinanceAPIError("Binance Demo returned an unexpected response type.")
+        return data
 
     def server_time(self) -> dict[str, Any]:
         return self._get("/fapi/v1/time")
