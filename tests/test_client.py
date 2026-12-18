@@ -79,14 +79,14 @@ def test_settings_reject_unsafe_limits(kwargs, message):
         Settings(api_key="key", api_secret="secret", **kwargs)
 
 
-def test_account_request_is_signed_correctly():
-    session = FakeSession()
+def test_signed_account_request_uses_fixed_demo_endpoint_and_hmac():
+    session = FakeSession(FakeResponse({"assets": [], "positions": []}))
     client = make_client(session)
 
     client.account()
 
     url, params, timeout, allow_redirects = session.calls[0]
-    assert url.endswith("/fapi/v3/account")
+    assert url == f"{DEMO_BASE_URL}/fapi/v3/account"
     assert timeout == 10.0
     assert allow_redirects is False
     assert params["timestamp"] == 1000
@@ -98,6 +98,30 @@ def test_account_request_is_signed_correctly():
     assert params["signature"] == expected
 
 
+def test_open_orders_is_a_signed_get_and_accepts_list_response():
+    session = FakeSession(FakeResponse([{"symbol": "BTCUSDT", "status": "NEW"}]))
+    client = make_client(session)
+
+    result = client.open_orders()
+
+    assert result == [{"symbol": "BTCUSDT", "status": "NEW"}]
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/openOrders"
+    assert params["timestamp"] == 1000
+    assert "signature" in params
+    assert allow_redirects is False
+
+
+def test_position_mode_is_a_signed_read_only_get():
+    session = FakeSession(FakeResponse({"dualSidePosition": True}))
+    client = make_client(session)
+
+    assert client.position_mode() == {"dualSidePosition": True}
+    url, params, _, _ = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/positionSide/dual"
+    assert "signature" in params
+
+
 @pytest.mark.parametrize("status_code", [301, 302, 307, 308])
 def test_redirects_are_rejected(status_code):
     client = make_client(FakeSession(FakeResponse(status_code=status_code)))
@@ -105,10 +129,9 @@ def test_redirects_are_rejected(status_code):
         client.server_time()
 
 
-@pytest.mark.parametrize("status_code", [400, 401, 403, 418, 429, 500, 503])
+@pytest.mark.parametrize("status_code", [400, 401, 403, 418, 429, 451, 500, 503])
 def test_http_errors_do_not_expose_response_body(status_code):
-    response = FakeResponse(status_code=status_code)
-    client = make_client(FakeSession(response))
+    client = make_client(FakeSession(FakeResponse(status_code=status_code)))
     with pytest.raises(BinanceAPIError, match=f"HTTP {status_code}") as exc:
         client.server_time()
     assert "sensitive" not in str(exc.value)
@@ -121,10 +144,16 @@ def test_invalid_json_is_rejected():
 
 
 @pytest.mark.parametrize("data", [["not", "an", "object"], "ok", 123])
-def test_non_object_json_is_rejected(data):
+def test_object_endpoint_rejects_non_object_json(data):
     client = make_client(FakeSession(FakeResponse(data)))
     with pytest.raises(BinanceAPIError, match="unexpected response type"):
         client.server_time()
+
+
+def test_list_endpoint_rejects_non_object_items():
+    client = make_client(FakeSession(FakeResponse(["bad-entry"])))
+    with pytest.raises(BinanceAPIError, match="unexpected list response"):
+        client.open_orders()
 
 
 def test_transport_error_is_sanitized():
@@ -135,10 +164,16 @@ def test_transport_error_is_sanitized():
     assert "secret" not in str(exc.value)
 
 
-def test_client_has_only_read_methods():
+def test_client_exposes_only_read_methods():
     public_methods = {
         name
         for name in dir(BinanceDemoReadOnlyClient)
         if not name.startswith("_") and callable(getattr(BinanceDemoReadOnlyClient, name))
     }
-    assert public_methods == {"account", "exchange_info", "server_time"}
+    assert public_methods == {
+        "account",
+        "exchange_info",
+        "open_orders",
+        "position_mode",
+        "server_time",
+    }
