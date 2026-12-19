@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from eabinance.market_memory import MarketBehaviorMemory
@@ -56,9 +58,49 @@ def test_memory_evaluation_reports_insufficient_sample_without_promoting_edge(tm
     assert result["advisory_only"] is True
 
 
+def test_memory_evaluation_purges_cross_boundary_labels_and_keeps_equal_times_together(tmp_path):
+    path = tmp_path / "memory.sqlite3"
+    MarketBehaviorMemory(path, horizon_ms=1)
+    rows = [
+        ("BTCUSDT", "LONG", 100, 110, "10"),
+        ("BTCUSDT", "LONG", 110, 121, "20"),
+        ("BTCUSDT", "LONG", 120, 130, "30"),
+        ("BTCUSDT", "LONG", 120, 130, "40"),
+        ("BTCUSDT", "LONG", 130, 140, "50"),
+        ("BTCUSDT", "LONG", 140, 150, "60"),
+    ]
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            """INSERT INTO flow_observation
+               (symbol, direction, observed_at_ms, resolved_at_ms, signed_return_bps)
+               VALUES (?, ?, ?, ?, ?)""",
+            rows,
+        )
+
+    result = evaluate_memory(
+        path,
+        holdout_fraction=0.5,
+        round_trip_cost_bps=0,
+        min_train_samples=1,
+        min_test_samples=1,
+    )
+
+    assert result["holdout_start_ms"] == 120
+    assert result["training_observations"] == 1
+    assert result["out_of_sample_observations"] == 4
+    assert result["purged_observations"] == 1
+    assert result["train"]["average_gross_return_bps"] == pytest.approx(10)
+    assert result["out_of_sample"]["average_gross_return_bps"] == pytest.approx(45)
+    group = result["per_symbol_direction"]["BTCUSDT:LONG"]
+    assert group["train"]["samples"] == 1
+    assert group["out_of_sample"]["samples"] == 4
+
+
 def test_memory_evaluation_rejects_invalid_cost_and_missing_database(tmp_path):
     path = tmp_path / "missing.sqlite3"
     with pytest.raises(FileNotFoundError):
         evaluate_memory(path)
     with pytest.raises(ValueError, match="round_trip_cost_bps"):
         evaluate_memory(path, round_trip_cost_bps=-1)
+    with pytest.raises(ValueError, match="minimum sample counts"):
+        evaluate_memory(path, min_train_samples=True)
