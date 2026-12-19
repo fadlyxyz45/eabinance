@@ -289,14 +289,27 @@ class TransactionVolumeDelta:
         result = []
         cumulative_delta = Decimal(0)
         cvd_start_time_ms = min((row[0] for row in rows), default=None)
-        for start, values in sorted(buckets.items()):
+        if cvd_start_time_ms is None:
+            return result
+
+        # A missing aggregate-trade bucket is a genuine zero-trade interval,
+        # not a missing data interval: REST reconciliation has already proven
+        # continuity of every aggregate ID through the certified cutoff.
+        # Materialize those empty intervals so illiquid symbols can still have
+        # a contiguous time series without fabricating volume or delta.
+        certified_cutoff = min(now - grace_ms, reconciled)
+        last_closed_start = (certified_cutoff // width) * width - width
+        first_start = cvd_start_time_ms - (cvd_start_time_ms % width)
+        if last_closed_start < first_start:
+            return result
+
+        for start in range(first_start, last_closed_start + 1, width):
             end = start + width
-            if end + grace_ms > now:
-                continue
+            values = buckets.get(start, {"buy": Decimal(0), "sell": Decimal(0)})
             buy, sell = values["buy"], values["sell"]
             total = buy + sell
             overlaps_gap = any(gap_start < end and gap_end >= start for gap_start, gap_end in gaps)
-            valid = reconciled >= end and not overlaps_gap
+            valid = end <= reconciled and not overlaps_gap
             cumulative_delta += buy - sell
             result.append({
                 "symbol": symbol, "interval": interval,
