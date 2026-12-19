@@ -274,9 +274,12 @@ def run_demo_test(
         "rechecking account capacity before every order...",
         flush=True,
     )
-    executions = execute_candidates(
-        client, candidates, transaction_delta=transaction_delta
-    )
+    if transaction_delta is None:
+        executions = execute_candidates(client, candidates)
+    else:
+        executions = execute_candidates(
+            client, candidates, transaction_delta=transaction_delta
+        )
 
     # Reconcile all fills together. This runs only after the executor has
     # attached and persisted each position's initial protective stop.
