@@ -64,10 +64,10 @@ Run the account preflight:
 eabinance-preflight
 ~~~
 
-Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits up to three highest-ranked MARKET orders using the normal 50 USDT margin sizing, then verifies the resulting live positions and their protective Algo Orders. It also runs the runtime position manager once. This command is intentionally separate from the continuous runner:
+Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits one highest-ranked MARKET order by default using the normal 50 USDT margin sizing, then verifies the resulting live position and its protective Algo Orders. It also runs the runtime position manager once. Only after the single-order test has passed and been verified should you explicitly set `DEMO_MAX_ORDERS=3` to request up to three orders. This command is intentionally separate from the continuous runner:
 
 ~~~bash
-DEMO_ORDER_EXECUTION_ENABLED=true eabinance-demo-test
+DEMO_ORDER_EXECUTION_ENABLED=true DEMO_MAX_ORDERS=1 eabinance-demo-test
 ~~~
 
 Run it from Termux with your local Demo API credentials. It sends a real simulated Demo order and leaves the resulting position open with SL/TP protection; it does not close the test position automatically. Do not run it if you have existing positions or open orders.
