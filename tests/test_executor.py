@@ -18,6 +18,7 @@ class FakeClient:
         self.fail_tp = fail_tp
         self.positions = positions or []
         self.posts = []
+        self.leverage_updates = []
         self.canceled = []
         self.closed = []
 
@@ -53,8 +54,9 @@ class FakeClient:
             }]
         }
 
-    def symbol_config(self, symbol):
-        return [{"symbol": symbol, "leverage": 10}]
+    def set_leverage(self, *, symbol, leverage):
+        self.leverage_updates.append({"symbol": symbol, "leverage": leverage})
+        return {"symbol": symbol, "leverage": leverage}
 
     def position_risk(self):
         if self.closed:
@@ -94,7 +96,10 @@ def test_market_candidate_fills_and_gets_both_protective_orders():
     result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
     assert result["status"] == "FILLED_AND_PROTECTED"
     assert result["average_fill_price"] == "100"
-    assert result["current_leverage"] == "10"
+    assert client.leverage_updates == [{"symbol": "BTCUSDT", "leverage": 3}]
+    assert result["current_leverage"] == "3"
+    assert result["target_leverage"] == 3
+    assert client.leverage_updates == [{"symbol": "BTCUSDT", "leverage": 3}]
     assert result["margin_target_usdt"] == "50"
     assert Decimal(result["net_reward_risk"]) >= Decimal(2)
     assert [item[0] for item in client.posts] == [
@@ -145,3 +150,16 @@ def test_protective_order_failure_cancels_stop_and_emergency_closes():
     assert len(client.closed) == 1
     assert client.closed[0]["side"] == "SELL"
     assert client.closed[0]["quantity"] == "0.5"
+
+
+def test_entry_is_blocked_when_binance_does_not_confirm_three_x():
+    class WrongLeverageClient(FakeClient):
+        def set_leverage(self, *, symbol, leverage):
+            self.leverage_updates.append({"symbol": symbol, "leverage": leverage})
+            return {"symbol": symbol, "leverage": 5}
+
+    client = WrongLeverageClient()
+    with pytest.raises(ExecutionError, match="did not confirm 3x leverage"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+    assert client.leverage_updates == [{"symbol": "BTCUSDT", "leverage": 3}]
+    assert client.posts == []
