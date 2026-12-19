@@ -10,7 +10,7 @@ from uuid import uuid4
 from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
-from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
+from eabinance.flow import analyze_timeframe_flow, combine_order_flow
 from eabinance.order_audit import OrderAuditJournal
 from eabinance.sizing import calculate_order_size
 
@@ -526,9 +526,17 @@ def execute_candidate(
 
     # Revalidate the original strategy on fresh exchange data at the
     # final entry boundary. A previously valid scan signal may have expired.
-    validated_flow = _validate_fresh_order_flow(
-        client, symbol=symbol, expected_direction=direction
-    )
+    try:
+        validated_flow = _validate_fresh_order_flow(
+            client, symbol=symbol, expected_direction=direction
+        )
+    except ExecutionError as exc:
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="SIGNAL_REVALIDATION_FAILED",
+            details={"reason": str(exc)},
+        )
+        raise
     _audit_event(
         audit, correlation_id=correlation_id, symbol=symbol,
         event_type="SIGNAL_REVALIDATION_PASSED",
