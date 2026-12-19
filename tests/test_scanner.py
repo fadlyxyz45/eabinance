@@ -176,3 +176,7 @@ def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
     assert result["transaction_data_rejected"] == [
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"
     ]
+    assert result["transaction_data_rejection_reasons"] == {
+        "5m:invalid_bars:invalid_status": 4,
+        "15m:invalid_bars:invalid_status": 4,
+    }
