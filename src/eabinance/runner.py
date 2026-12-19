@@ -29,7 +29,7 @@ def main() -> int:
         settings = Settings.from_env()
         # Keep this handle alive for the process lifetime; the OS releases the
         # advisory lock automatically after a normal exit or process crash.
-        lock_file = acquire_single_instance_lock(
+        _lock_file = acquire_single_instance_lock(
             os.getenv("BOT_LOCK_FILE", ".runtime/eabinance-scan.lock")
         )
         client = BinanceDemoReadOnlyClient(settings)
