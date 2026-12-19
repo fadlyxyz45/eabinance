@@ -38,6 +38,18 @@ class OrderAuditJournal:
                 "CREATE INDEX IF NOT EXISTS idx_order_audit_correlation "
                 "ON order_audit(correlation_id, event_id)"
             )
+            # Enforce append-only semantics at the database layer as well as
+            # through the public API, preventing accidental UPDATE/DELETE.
+            db.execute(
+                """CREATE TRIGGER IF NOT EXISTS order_audit_no_update
+                   BEFORE UPDATE ON order_audit
+                   BEGIN SELECT RAISE(ABORT, 'order_audit is append-only'); END"""
+            )
+            db.execute(
+                """CREATE TRIGGER IF NOT EXISTS order_audit_no_delete
+                   BEFORE DELETE ON order_audit
+                   BEGIN SELECT RAISE(ABORT, 'order_audit is append-only'); END"""
+            )
             db.commit()
         finally:
             db.close()
