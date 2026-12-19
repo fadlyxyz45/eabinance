@@ -88,3 +88,39 @@ def test_only_supported_intervals_are_accepted(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     with pytest.raises(ValueError):
         store.aggregate("BTCUSDT", "1m", now_ms=1_000_000)
+
+
+
+def test_reconciliation_batches_rotate_without_skipping_symbols(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    symbols = [f"COIN{index:03d}USDT" for index in range(235)]
+
+    first = store.next_reconciliation_batch(symbols, batch_size=100)
+    second = store.next_reconciliation_batch(symbols, batch_size=100)
+    third = store.next_reconciliation_batch(symbols, batch_size=100)
+    fourth = store.next_reconciliation_batch(symbols, batch_size=100)
+
+    assert len(first) == 100
+    assert len(second) == 100
+    assert len(third) == 35
+    assert fourth == first
+    assert set(first).isdisjoint(second)
+    assert set(first).isdisjoint(third)
+    assert set(second).isdisjoint(third)
+    assert set(first + second + third) == set(symbols)
+
+
+def test_reconciliation_batch_cursor_survives_store_reopen(tmp_path):
+    path = tmp_path / "delta.sqlite3"
+    symbols = ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+    first_store = TransactionVolumeDelta(path)
+    assert first_store.next_reconciliation_batch(symbols, batch_size=1) == ["AAAUSDT"]
+
+    reopened_store = TransactionVolumeDelta(path)
+    assert reopened_store.next_reconciliation_batch(symbols, batch_size=1) == ["BBBUSDT"]
+
+
+def test_reconciliation_batch_rejects_invalid_size(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    with pytest.raises(ValueError, match="batch_size"):
+        store.next_reconciliation_batch(["BTCUSDT"], batch_size=0)
