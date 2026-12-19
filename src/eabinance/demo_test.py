@@ -192,7 +192,10 @@ def run_demo_test(
             f"Scanning all eligible symbols for up to {order_budget} free slots...",
             flush=True,
         )
-        report = scan_market(client, transaction_delta=transaction_delta)
+        report = (
+            scan_market(client, transaction_delta=transaction_delta)
+            if transaction_delta is not None else scan_market(client)
+        )
         candidates = report.get("selected_candidates")
         if not isinstance(candidates, list):
             raise ExecutionError("Market scan did not return a valid selected candidate list.")
