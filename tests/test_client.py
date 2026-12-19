@@ -257,6 +257,7 @@ def test_client_exposes_only_supported_methods():
         "open_algo_orders",
         "open_orders",
         "place_algo_order",
+        "query_algo_order",
         "place_market_order",
         "position_mode",
         "position_risk",
