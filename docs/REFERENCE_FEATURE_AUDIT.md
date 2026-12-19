@@ -42,7 +42,7 @@ possible adaptation. No external source files are copied into this repository.
 
 ## Verification requirements
 
-- Unit tests must cover memory horizon, direction-adjusted outcomes, symbol/direction isolation, stale/future candle rejection, and failure isolation.
+- Unit tests cover memory horizon, direction-adjusted outcomes, symbol/direction isolation, stale/future candle rejection, and failure isolation.
 - GitHub Actions must pass lint and the full test suite on the latest branch commit.
 - No external account order, position mutation, or protective-order cancellation is part of this reference adaptation.
 - Market Behavior Memory is not yet a trading filter; it requires a sufficiently large, out-of-sample sample before any future proposal to affect decisions.
