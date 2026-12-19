@@ -29,6 +29,7 @@ def test_reconciled_closed_bars_become_valid_and_cvd_is_cumulative(tmp_path):
     bars = store.aggregate("BTCUSDT", "5m", now_ms=602_000)
     assert [bar["status"] for bar in bars] == ["VALID", "VALID"]
     assert [Decimal(bar["cvd_base"]) for bar in bars] == [Decimal(2), Decimal(1)]
+    assert [bar["cvd_start_time_ms"] for bar in bars] == [100_000, 100_000]
 
 
 def test_aggregate_id_gap_invalidates_until_rest_reconciliation(tmp_path):
