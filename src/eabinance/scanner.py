@@ -229,4 +229,3 @@ def scan_market(
         "ranked_candidates": candidates,
         "execution": "NOT IMPLEMENTED - READ ONLY",
     }
-}
