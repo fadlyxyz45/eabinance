@@ -16,9 +16,15 @@ class FakeAggTradeClient:
         self.rows = rows
         self.calls = []
 
-    def agg_trades(self, symbol, *, from_id, limit):
-        self.calls.append((symbol, from_id, limit))
-        return [row for row in self.rows if row["a"] >= from_id][:limit]
+    def agg_trades(self, symbol, *, from_id=None, start_time=None,
+                   end_time=None, limit):
+        self.calls.append((symbol, from_id, start_time, end_time, limit))
+        rows = self.rows
+        if from_id is not None:
+            rows = [row for row in rows if row["a"] >= from_id]
+        if start_time is not None:
+            rows = [row for row in rows if start_time <= row["T"] <= end_time]
+        return rows[:limit]
 
 
 def test_reconciler_backfills_gap_and_marks_only_contiguous_data(tmp_path):
@@ -50,7 +56,6 @@ def test_reconciler_refuses_non_contiguous_rest_response(tmp_path):
     assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
 
 
-
 def test_reconciler_does_not_advance_cursor_on_empty_rest_response(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", trade(30, 100_000))
@@ -79,3 +84,56 @@ def test_reconciler_does_not_certify_stale_rest_trade_data(tmp_path):
     assert result["reconciled"] is False
     assert store.reconciliation_bounds("BTCUSDT")["reconciled_through_ms"] == 0
     assert store.aggregate("BTCUSDT", "5m", now_ms=502_000)[0]["status"] == "INVALID"
+
+
+def test_empty_store_bootstraps_from_bounded_rest_history(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    rows = [trade(100 + index, 14_900_000 + index * 1_000) for index in range(5)]
+    client = FakeAggTradeClient(rows)
+
+    result = AggregateTradeReconciler(
+        client, store, page_limit=2, bootstrap_lookback_ms=4_000_000
+    ).reconcile("BTCUSDT", through_ms=15_000_000)
+
+    assert result == {"reconciled": True, "inserted": 5, "pages": 3}
+    assert client.calls[0][1] is None
+    assert client.calls[0][2:4] == (11_000_000, 15_000_000)
+    bounds = store.reconciliation_bounds("BTCUSDT")
+    assert bounds["first_id"] == 100
+    assert bounds["last_id"] == 104
+    assert bounds["count"] == 5
+    assert bounds["reconciled_through_ms"] == 15_000_000
+
+
+def test_empty_store_bootstrap_rejects_non_contiguous_ids(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    client = FakeAggTradeClient([trade(100, 14_900_000), trade(102, 14_950_000)])
+
+    with pytest.raises(ReconciliationError, match="discontinuous"):
+        AggregateTradeReconciler(
+            client, store, bootstrap_lookback_ms=4_000_000
+        ).reconcile("BTCUSDT", through_ms=15_000_000)
+
+    bounds = store.reconciliation_bounds("BTCUSDT")
+    assert bounds["reconciled_through_ms"] == 0
+    assert store.aggregate("BTCUSDT", "5m", now_ms=15_002_000)[0]["status"] == "INVALID"
+
+
+def test_empty_store_bootstrap_rejects_stale_history(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    client = FakeAggTradeClient([trade(200, 14_000_000)])
+
+    result = AggregateTradeReconciler(
+        client, store, bootstrap_lookback_ms=4_000_000
+    ).reconcile("BTCUSDT", through_ms=15_000_000)
+
+    assert result["reconciled"] is False
+    assert store.reconciliation_bounds("BTCUSDT")["reconciled_through_ms"] == 0
+
+
+def test_bootstrap_lookback_cannot_exceed_binance_history_window(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    with pytest.raises(ValueError, match="48 hours"):
+        AggregateTradeReconciler(
+            FakeAggTradeClient([]), store, bootstrap_lookback_ms=48 * 60 * 60 * 1000 + 1
+        )
