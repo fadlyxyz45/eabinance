@@ -199,7 +199,7 @@ def test_bootstrap_certifies_zero_trade_intervals_before_first_trade(tmp_path):
 
     assert result["reconciled"] is True
     bars = store.aggregate("BTCUSDT", "15m", now_ms=through_ms + 2_000)
-    assert len(bars) == 15
+    assert len(bars) == 16
     assert all(bar["status"] == "VALID" for bar in bars)
     assert bars[0]["open_time_ms"] == 900_000
     assert bars[0]["cvd_start_time_ms"] == 900_000
