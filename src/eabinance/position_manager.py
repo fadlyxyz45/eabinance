@@ -130,6 +130,20 @@ def _active_stop_orders(
         and order.get("algoId") is not None
     ]
 
+def _active_take_profit_orders(
+    orders: list[dict[str, Any]], symbol: str, side: str
+) -> list[dict[str, Any]]:
+    """Return exchange-confirmed close-all TAKE_PROFIT_MARKET orders."""
+    return [
+        order for order in orders
+        if order.get("symbol") == symbol
+        and _order_type(order) == "TAKE_PROFIT_MARKET"
+        and str(order.get("side", "")).upper() == side
+        and order.get("algoStatus", "NEW") == "NEW"
+        and api_bool(order.get("closePosition"))
+        and order.get("algoId") is not None
+    ]
+
 
 class PositionManager:
     """Monitor open positions and ratchet close-all STOP_MARKET orders."""
@@ -232,6 +246,55 @@ class PositionManager:
                 )
                 raise ExecutionError(
                     f"{symbol} {reason}; reduce-only emergency close submitted and exchange-confirmed flat."
+                )
+
+            take_profits = _active_take_profit_orders(symbol_orders, symbol, side)
+            if not take_profits:
+                self._emergency_close(client, symbol, amount)
+                cleanup_errors: list[str] = []
+                for protective in stops:
+                    try:
+                        client.cancel_algo_order(
+                            symbol=symbol, algo_id=int(protective["algoId"])
+                        )
+                    except (BinanceAPIError, OSError, TypeError, ValueError, KeyError):
+                        cleanup_errors.append(str(protective["algoId"]))
+                raise ExecutionError(
+                    f"{symbol} has no active protective TAKE_PROFIT_MARKET; "
+                    "reduce-only emergency close submitted and exchange-confirmed flat. "
+                    f"remaining STOP_MARKET cleanup failures={cleanup_errors}."
+                )
+
+            # Validate the TP against the same MARK_PRICE basis used by the
+            # Algo Order client. A crossed-but-still-open TP is not accepted
+            # as a healthy bracket.
+            valid_take_profits = []
+            for take_profit in take_profits:
+                try:
+                    trigger = Decimal(str(take_profit.get("triggerPrice", "0")))
+                except (ArithmeticError, TypeError, ValueError):
+                    continue
+                if not trigger.is_finite() or trigger <= 0:
+                    continue
+                if (
+                    (direction == "LONG" and trigger > mark)
+                    or (direction == "SHORT" and trigger < mark)
+                ):
+                    valid_take_profits.append(take_profit)
+            if not valid_take_profits:
+                self._emergency_close(client, symbol, amount)
+                cleanup_errors = []
+                for protective in [*stops, *take_profits]:
+                    try:
+                        client.cancel_algo_order(
+                            symbol=symbol, algo_id=int(protective["algoId"])
+                        )
+                    except (BinanceAPIError, OSError, TypeError, ValueError, KeyError):
+                        cleanup_errors.append(str(protective["algoId"]))
+                raise ExecutionError(
+                    f"{symbol} active TAKE_PROFIT_MARKET is invalid or crossed MARK_PRICE; "
+                    "reduce-only emergency close submitted and exchange-confirmed flat. "
+                    f"protective-order cleanup failures={cleanup_errors}."
                 )
 
             # Binance position-risk entryPrice can carry more precision than

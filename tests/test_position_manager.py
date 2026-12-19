@@ -18,6 +18,10 @@ class FakeManagerClient:
             "symbol": "BTCUSDT", "algoId": 10, "orderType": "STOP_MARKET",
             "side": "SELL", "triggerPrice": stop, "algoStatus": "NEW",
             "closePosition": True,
+        }, {
+            "symbol": "BTCUSDT", "algoId": 20, "orderType": "TAKE_PROFIT_MARKET",
+            "side": "SELL", "triggerPrice": "120", "algoStatus": "NEW",
+            "closePosition": True,
         }]
         self.placed = []
         self.canceled = []
@@ -168,6 +172,8 @@ def test_short_trailing_stop_tightens_downward(tmp_path):
         "entryPrice": "100", "markPrice": "90",
     }]
     client.orders[0]["side"] = "BUY"
+    client.orders[1]["side"] = "BUY"
+    client.orders[1]["triggerPrice"] = "80"
     result = PositionManager(store).monitor(client)
     assert result[0]["stop_price"] == "92.5"
     assert client.placed[0]["side"] == "BUY"
@@ -226,6 +232,8 @@ def test_small_short_profit_does_not_round_trailing_stop_through_mark(tmp_path):
         "entryPrice": "100", "markPrice": "99.95",
     }]
     client.orders[0]["side"] = "BUY"
+    client.orders[1]["side"] = "BUY"
+    client.orders[1]["triggerPrice"] = "80"
 
     result = PositionManager(store).monitor(client)
 
@@ -385,3 +393,37 @@ def test_material_entry_price_change_still_rejects_stale_state(tmp_path):
         PositionManager(store).monitor(client)
 
     assert client.closed == []
+
+
+def test_missing_take_profit_emergency_closes_and_cleans_up_stop(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = FakeManagerClient(mark="105")
+    client.orders = [client.orders[0]]
+
+    with pytest.raises(Exception, match="no active protective TAKE_PROFIT_MARKET"):
+        PositionManager(store).monitor(client)
+
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+    assert client.position_risk()[0]["positionAmt"] == "0"
+
+
+def test_crossed_take_profit_emergency_closes_and_cleans_up_bracket(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = FakeManagerClient(mark="125")
+
+    with pytest.raises(Exception, match="TAKE_PROFIT_MARKET is invalid or crossed MARK_PRICE"):
+        PositionManager(store).monitor(client)
+
+    assert len(client.closed) == 1
+    assert {item["algo_id"] for item in client.canceled} == {10, 20}
+    assert client.position_risk()[0]["positionAmt"] == "0"

@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from eabinance.client import BinanceAPIError
-from eabinance.executor import ExecutionError, execute_candidate
+from eabinance.executor import ExecutionError, _filters, execute_candidate
 
 
 def candle_rows():
@@ -303,3 +303,18 @@ def test_invalid_stop_trigger_is_blocked_before_algo_submission_and_emergency_cl
     assert [item[0] for item in client.posts] == ["MARKET"]
     assert len(client.closed) == 1
     assert client.closed[0]["side"] == "SELL"
+
+
+def test_market_order_sizing_prefers_market_lot_size_filter():
+    step, minimum, maximum, tick, notional = _filters({
+        "filters": [
+            {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "1000"},
+            {"filterType": "MARKET_LOT_SIZE", "stepSize": "0.1", "minQty": "0.1", "maxQty": "100"},
+            {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+            {"filterType": "MIN_NOTIONAL", "notional": "5"},
+        ]
+    })
+    assert (step, minimum, maximum, tick, notional) == (
+        Decimal("0.1"), Decimal("0.1"), Decimal("100"),
+        Decimal("0.01"), Decimal("5"),
+    )

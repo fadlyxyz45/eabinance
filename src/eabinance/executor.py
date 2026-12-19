@@ -29,7 +29,9 @@ def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
 
 def _filters(info: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
     filters = {item.get("filterType"): item for item in info.get("filters", [])}
-    lot = filters.get("LOT_SIZE")
+    # MARKET orders are governed by MARKET_LOT_SIZE when the exchange
+    # publishes it; LOT_SIZE is only a compatibility fallback.
+    lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
     price = filters.get("PRICE_FILTER")
     notional = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL")
     if not isinstance(lot, dict) or not isinstance(price, dict):
@@ -133,12 +135,12 @@ def execute_candidate(
     client: BinanceDemoReadOnlyClient,
     candidate: dict[str, Any],
     *,
-    risk_reference_symbol: str = "BTCUSDT",
+    risk_reference_symbol: str | None = None,
 ) -> dict[str, Any]:
     """Execute one aligned flow candidate with fixed margin and post-fill brackets.
 
-    SL distance is referenced to BTCUSDT completed M5/M15 ranges, while bracket
-    prices are anchored to the selected contract's actual average fill.
+    SL distance uses the selected contract's own completed M5/M15 candle ranges,
+    while bracket prices are anchored to its actual average fill.
     """
     symbol = candidate.get("symbol")
     direction = candidate.get("direction")
@@ -301,20 +303,20 @@ def execute_candidate(
     try:
         commission = client.commission_rate(symbol)
         fee = Decimal(str(commission["takerCommissionRate"]))
-        m5 = client.klines(risk_reference_symbol, "5m", 13)[:-1]
-        m15 = client.klines(risk_reference_symbol, "15m", 13)[:-1]
-        reference_price = Decimal(str(m15[-1][4]))
-        if reference_price <= 0:
-            raise ExecutionError("BTC reference candle close must be positive.")
-        # Transfer BTC volatility as a percentage to the selected contract's price scale.
-        m5_ranges = []
-        for row in m5[-12:]:
-            distance = fill_price * (Decimal(str(row[2])) - Decimal(str(row[3]))) / reference_price
-            m5_ranges.append((fill_price + distance / 2, fill_price - distance / 2))
-        m15_ranges = []
-        for row in m15[-12:]:
-            distance = fill_price * (Decimal(str(row[2])) - Decimal(str(row[3]))) / reference_price
-            m15_ranges.append((fill_price + distance / 2, fill_price - distance / 2))
+        if risk_reference_symbol not in (None, symbol):
+            raise ExecutionError(
+                "Bracket volatility must use the selected contract's own M5/M15 candles."
+            )
+        m5 = client.klines(symbol, "5m", 13)[:-1]
+        m15 = client.klines(symbol, "15m", 13)[:-1]
+        m5_ranges = [
+            (Decimal(str(row[2])), Decimal(str(row[3])))
+            for row in m5[-12:]
+        ]
+        m15_ranges = [
+            (Decimal(str(row[2])), Decimal(str(row[3])))
+            for row in m15[-12:]
+        ]
         bracket = build_bracket(
             direction=direction,
             actual_entry_price=fill_price,
@@ -421,7 +423,7 @@ def execute_candidate(
         "net_reward_risk": str(bracket["net_reward_risk"]),
         "stop_algo_id": sl_order.get("algoId"),
         "take_profit_algo_id": tp_order.get("algoId"),
-        "risk_reference_symbol": risk_reference_symbol,
+        "risk_reference_symbol": symbol,
     }
 
 
