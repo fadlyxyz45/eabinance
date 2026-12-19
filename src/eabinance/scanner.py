@@ -129,8 +129,8 @@ def scan_market(
     transaction_data_rejection_reasons: dict[str, int] = {}
     for symbol in symbols:
         if transaction_delta is not None:
-            m5_bars = transaction_delta.aggregate(symbol, "5m", now_ms=server_time_ms)
-            m15_bars = transaction_delta.aggregate(symbol, "15m", now_ms=server_time_ms)
+            m5_bars = transaction_delta.aggregate(symbol, "5m", now_ms=server_time_ms, max_bars=12)
+            m15_bars = transaction_delta.aggregate(symbol, "15m", now_ms=server_time_ms, max_bars=12)
             m5_reason = _transaction_bar_rejection_reason(
                 m5_bars, "5m", now_ms=server_time_ms
             )
