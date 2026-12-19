@@ -6,12 +6,15 @@ from eabinance.client import BinanceAPIError
 from eabinance.executor import ExecutionError, _filters, execute_candidate, execute_candidates
 
 
-def candle_rows():
-    rows = [
-        [i, "100", "102", "99", "101", "100", 0, "0", 10, "60", "0", "0"]
+def candle_rows(interval="5m", *, open_price="100", close_price="101", taker_buy="60"):
+    step = 300_000 if interval == "5m" else 900_000
+    server_time = 11_900_000
+    base = server_time - (12 * step) - 60_000 + 1
+    return [
+        [base + i * step, open_price, "102", "99", close_price, "100",
+         base + (i + 1) * step - 1, "0", 10, taker_buy, "0", "0"]
         for i in range(13)
     ]
-    return rows
 
 
 class FakeClient:
@@ -24,6 +27,9 @@ class FakeClient:
         self.canceled = []
         self.closed = []
         self.algos = {}
+
+    def server_time(self):
+        return {"serverTime": 11_900_000}
 
     def position_mode(self):
         return {"dualSidePosition": False}
@@ -86,7 +92,7 @@ class FakeClient:
         return {"takerCommissionRate": "0.0004"}
 
     def klines(self, symbol, interval, limit):
-        return candle_rows()
+        return candle_rows(interval)
 
     def place_algo_order(self, **kwargs):
         self.posts.append((kwargs["order_type"], kwargs))
@@ -574,3 +580,31 @@ def test_final_entry_boundary_rechecks_pending_orders_before_market_submit():
     assert result["status"] == "SKIPPED"
     assert "appeared before submit" in result["reason"]
     assert not client.posts
+
+def test_executor_revalidates_m5_m15_direction_before_market_submission():
+    class FlowReversalClient(FakeClient):
+        def klines(self, symbol, interval, limit):
+            if interval == "5m":
+                return candle_rows(interval, open_price="101", close_price="100", taker_buy="40")
+            return candle_rows(interval)
+
+    client = FlowReversalClient()
+    with pytest.raises(ExecutionError, match="no longer confirms LONG"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert client.posts == []
+
+
+def test_executor_rejects_stale_flow_at_final_entry_boundary():
+    class StaleFlowClient(FakeClient):
+        def klines(self, symbol, interval, limit):
+            rows = candle_rows(interval)
+            rows[-2][6] = 1
+            return rows
+
+    client = StaleFlowClient()
+    with pytest.raises(ExecutionError, match="stale or future-dated"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert client.posts == []
+
