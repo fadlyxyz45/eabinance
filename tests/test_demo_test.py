@@ -86,12 +86,12 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
                 {
                     "symbol": item["symbol"], "algoId": index * 10,
                     "orderType": "STOP_MARKET", "algoStatus": "NEW",
-                    "closePosition": True,
+                    "closePosition": "true",
                 },
                 {
                     "symbol": item["symbol"], "algoId": index * 10 + 1,
                     "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "NEW",
-                    "closePosition": True,
+                    "closePosition": "true",
                 },
             ])
         return [
