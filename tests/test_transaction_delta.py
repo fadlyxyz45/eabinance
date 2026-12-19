@@ -182,3 +182,26 @@ def test_conflicting_duplicate_aggregate_id_is_rejected_without_overwrite(tmp_pa
             ("BTCUSDT", 10),
         ).fetchone()
     assert row == (100_000, "100", "1", 0)
+    assert store.reconciliation_bounds("BTCUSDT")["unresolved_gaps"] == 1
+
+
+def test_rest_reconciliation_repairs_conflicting_stored_payload(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    original = payload(10, 100_000, quantity="1")
+    store.ingest("BTCUSDT", original)
+    with store._connect() as db:
+        db.execute(
+            "UPDATE agg_trade SET quantity=? WHERE symbol=? AND aggregate_id=?",
+            ("9", "BTCUSDT", 10),
+        )
+
+    assert store.ingest("BTCUSDT", original, source="rest")
+    store.mark_reconciled("BTCUSDT", through_ms=200_000, last_aggregate_id=10)
+
+    with store._connect() as db:
+        row = db.execute(
+            "SELECT quantity FROM agg_trade WHERE symbol=? AND aggregate_id=?",
+            ("BTCUSDT", 10),
+        ).fetchone()
+    assert row == ("1",)
+    assert store.reconciliation_bounds("BTCUSDT")["unresolved_gaps"] == 0
