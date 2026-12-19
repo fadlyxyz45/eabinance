@@ -1,4 +1,4 @@
-name: Binance Demo Read-only Smoke
+name: Binance Demo Public Endpoint Probe (read-only)
 
 on:
   push:
@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   demo-readonly-smoke:
+    name: public endpoint probe (no credentials / no orders)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -23,26 +24,48 @@ jobs:
           python-version: "3.12"
       - name: Install HTTP client
         run: python -m pip install "requests>=2.32,<3"
-      - name: Check Binance USD-M Futures Demo public endpoints
+      - name: Probe official Binance USD-M Futures Demo public endpoints
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
           python - <<'PY'
+          import os
           import requests
+          from requests.adapters import HTTPAdapter
+          from urllib3.util.retry import Retry
 
           BASE_URL = "https://demo-fapi.binance.com"
           session = requests.Session()
+          retry = Retry(
+              total=2,
+              connect=2,
+              read=2,
+              status=2,
+              backoff_factor=0.5,
+              status_forcelist=(429, 500, 502, 503, 504),
+              allowed_methods=frozenset({"GET"}),
+              respect_retry_after_header=True,
+          )
+          session.mount("https://", HTTPAdapter(max_retries=retry))
+
+          def write_summary(status, details):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"## Binance Demo public endpoint probe: {status}\n\n")
+                  summary.write(details + "\n\n")
+                  summary.write("- Credentials: not used\n")
+                  summary.write("- Account endpoint: not tested\n")
+                  summary.write("- Order endpoints: not called\n")
 
           def get_json(path):
               response = session.get(
                   f"{BASE_URL}{path}",
-                  timeout=15,
+                  timeout=(5, 15),
                   allow_redirects=False,
               )
               if response.status_code == 451:
                   print(
                       "DEMO_SMOKE_BLOCKED: Binance returned HTTP 451. "
-                      "The GitHub-hosted runner is blocked by an upstream "
-                      "regional/legal access restriction; this is not an "
-                      "application test failure."
+                      "The hosted runner is blocked upstream; connectivity is unverified."
                   )
                   return None
               if 300 <= response.status_code < 400:
@@ -58,9 +81,13 @@ jobs:
 
           server = get_json("/fapi/v1/time")
           if server is None:
-              print("::warning::Public Demo smoke test BLOCKED by HTTP 451; connectivity remains unverified.")
-              print("account endpoint: NOT TESTED (credentials not provided)")
-              print("order endpoints: NOT CALLED")
+              write_summary(
+                  "BLOCKED / UNVERIFIED",
+                  "Binance returned HTTP 451. This is an upstream regional/legal access "
+                  "restriction from this runner, not evidence of an application failure. "
+                  "No alternate route or bypass was attempted.",
+              )
+              print("::warning::Binance Demo connectivity BLOCKED / UNVERIFIED (HTTP 451).")
               raise SystemExit(0)
           if (
               not isinstance(server.get("serverTime"), int)
@@ -70,17 +97,24 @@ jobs:
 
           exchange = get_json("/fapi/v1/exchangeInfo")
           if exchange is None:
-              print("::warning::Public Demo smoke test BLOCKED by HTTP 451; connectivity remains unverified.")
-              print("account endpoint: NOT TESTED (credentials not provided)")
-              print("order endpoints: NOT CALLED")
+              write_summary(
+                  "BLOCKED / UNVERIFIED",
+                  "Binance returned HTTP 451 for exchangeInfo. Public connectivity is "
+                  "not verified from this runner.",
+              )
+              print("::warning::Binance Demo connectivity BLOCKED / UNVERIFIED (HTTP 451).")
               raise SystemExit(0)
           symbols = exchange.get("symbols")
           if not isinstance(symbols, list) or not symbols:
               raise SystemExit("exchangeInfo symbols list is missing or empty")
 
+          details = (
+              "Both official public endpoints responded successfully. "
+              f"serverTime: {server['serverTime']}; exchange symbols: {len(symbols)}."
+          )
+          write_summary("REACHABLE", details)
           print("BINANCE USD-M FUTURES DEMO: reachable")
-          print(f"serverTime: {server['serverTime']}")
-          print(f"exchange symbols: {len(symbols)}")
+          print(details)
           print("account endpoint: NOT TESTED (credentials not provided)")
           print("order endpoints: NOT CALLED")
           PY
