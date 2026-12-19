@@ -133,7 +133,7 @@ def test_scanner_rejects_future_dated_candles():
 
 def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
     class TransactionStore:
-        def aggregate(self, symbol, interval, *, now_ms):
+        def aggregate(self, symbol, interval, *, now_ms, max_bars=None):
             width = 300_000 if interval == "5m" else 900_000
             bars = []
             cvd = Decimal(0)
@@ -163,7 +163,7 @@ def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
 
 def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
     class IncompleteStore:
-        def aggregate(self, symbol, interval, *, now_ms):
+        def aggregate(self, symbol, interval, *, now_ms, max_bars=None):
             return [{
                 "status": "INVALID",
                 "open_time_ms": index * (300_000 if interval == "5m" else 900_000),
@@ -187,7 +187,7 @@ def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
 
 def test_scanner_rejects_stale_reconciled_transaction_bars():
     class StaleTransactionStore:
-        def aggregate(self, symbol, interval, *, now_ms):
+        def aggregate(self, symbol, interval, *, now_ms, max_bars=None):
             width = 300_000 if interval == "5m" else 900_000
             max_age = 600_000 if interval == "5m" else 1_800_000
             latest_close = now_ms - max_age - 1
@@ -213,7 +213,7 @@ def test_scanner_rejects_stale_reconciled_transaction_bars():
 
 def test_scanner_rejects_future_dated_reconciled_transaction_bars():
     class FutureTransactionStore:
-        def aggregate(self, symbol, interval, *, now_ms):
+        def aggregate(self, symbol, interval, *, now_ms, max_bars=None):
             width = 300_000 if interval == "5m" else 900_000
             latest_close = now_ms + 1
             first_start = latest_close - 12 * width
