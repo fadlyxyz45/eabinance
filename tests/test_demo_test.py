@@ -109,7 +109,7 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
     monkeypatch.setattr(demo_test, "execute_candidates", execute)
     monkeypatch.setattr(demo_test, "PositionManager", FakePositionManager)
 
-    result = run_demo_test(client)
+    result = run_demo_test(client, max_orders=3)
 
     assert result["status"] == "DEMO_POSITIONS_FILLED_AND_PROTECTED"
     assert result["open_position_count"] == 3
@@ -161,7 +161,7 @@ def test_demo_test_honors_one_order_limit(monkeypatch):
         return []
 
     monkeypatch.setattr(demo_test, "execute_candidates", execute)
-    result = run_demo_test(client, max_orders=1)
+    result = run_demo_test(client)
 
     assert selected_symbols == ["AAAUSDT"]
     assert result["max_orders_requested"] == 1
