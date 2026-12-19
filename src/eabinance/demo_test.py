@@ -129,6 +129,15 @@ def run_demo_test(
     existing_algos = client.open_algo_orders()
     if not isinstance(existing_algos, list):
         raise ExecutionError("Open Algo Order response is invalid.")
+    if symbol is not None:
+        occupied_symbols = {
+            str(row.get("symbol")) for row in _active_positions(positions)
+        }
+        algo_symbols = {str(order.get("symbol")) for order in existing_algos}
+        if symbol in occupied_symbols or symbol in algo_symbols:
+            raise ExecutionError(
+                f"{symbol} already has a position or open Algo Order; refusing targeted entry."
+            )
     _validate_position_protection(positions, existing_algos)
 
     available_slots = MAX_OPEN_POSITIONS - open_position_count
