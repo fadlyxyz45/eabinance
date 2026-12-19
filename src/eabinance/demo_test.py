@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from decimal import Decimal
 from typing import Any
@@ -17,8 +18,12 @@ from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
 
 
-def run_demo_test(client: Any) -> dict[str, Any]:
-    """Open up to the global three-position limit on a clean Demo account."""
+def run_demo_test(client: Any, max_orders: int = MAX_OPEN_POSITIONS) -> dict[str, Any]:
+    """Open at most max_orders positions on a clean Demo account."""
+    if isinstance(max_orders, bool) or not isinstance(max_orders, int):
+        raise ValueError("max_orders must be an integer.")
+    if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
+        raise ValueError(f"max_orders must be between 1 and {MAX_OPEN_POSITIONS}.")
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
     if client.position_mode().get("dualSidePosition") is not False:
         raise ExecutionError("Test requires ONE-WAY position mode.")
@@ -40,14 +45,14 @@ def run_demo_test(client: Any) -> dict[str, Any]:
 
     print(
         f"[2/4] Account is clean. Scanning all eligible symbols for up to "
-        f"{MAX_OPEN_POSITIONS} M5/M15 candidates...",
+        f"{max_orders} M5/M15 candidates...",
         flush=True,
     )
     report = scan_market(client)
     candidates = report.get("selected_candidates")
     if not isinstance(candidates, list):
         raise ExecutionError("Market scan did not return a valid selected candidate list.")
-    candidates = candidates[:MAX_OPEN_POSITIONS]
+    candidates = candidates[:max_orders]
     print(
         f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols; "
         f"{len(candidates)} candidate slots selected.",
@@ -61,6 +66,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
             "symbols_scanned": report.get("symbols_scanned"),
             "open_position_count": 0,
             "max_open_positions": MAX_OPEN_POSITIONS,
+            "max_orders_requested": max_orders,
         }
 
     print(
@@ -118,6 +124,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
         "order_submitted": bool(filled),
         "symbols_scanned": report.get("symbols_scanned"),
         "max_open_positions": MAX_OPEN_POSITIONS,
+        "max_orders_requested": max_orders,
         "execution_results": executions,
         "position_manager_check": trailing,
         "verified_open_positions": verified,
@@ -135,8 +142,15 @@ def main() -> int:
                 "Set DEMO_ORDER_EXECUTION_ENABLED=true locally to explicitly run "
                 "this Demo capacity test."
             )
+        raw_max_orders = os.environ.get("DEMO_MAX_ORDERS", str(MAX_OPEN_POSITIONS))
+        try:
+            max_orders = int(raw_max_orders)
+        except ValueError as exc:
+            raise ValueError("DEMO_MAX_ORDERS must be an integer from 1 to 3.") from exc
+        if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
+            raise ValueError(f"DEMO_MAX_ORDERS must be between 1 and {MAX_OPEN_POSITIONS}.")
         client = BinanceDemoReadOnlyClient(settings)
-        result = run_demo_test(client)
+        result = run_demo_test(client, max_orders=max_orders)
         print(json.dumps(result, indent=2), flush=True)
         return 0
     except (ValueError, BinanceAPIError, ExecutionError, requests.RequestException, OSError) as exc:
