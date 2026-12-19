@@ -231,7 +231,7 @@ class PositionManager:
                     else "has no active protective STOP_MARKET"
                 )
                 raise ExecutionError(
-                    f"{symbol} {reason}; reduce-only emergency close submitted."
+                    f"{symbol} {reason}; reduce-only emergency close submitted and exchange-confirmed flat."
                 )
 
             # Binance position-risk entryPrice can carry more precision than
@@ -270,7 +270,7 @@ class PositionManager:
                 self._emergency_close(client, symbol, amount)
                 raise ExecutionError(
                     f"{symbol} active STOP_MARKET has crossed MARK_PRICE; "
-                    "reduce-only emergency close submitted."
+                    "reduce-only emergency close submitted and exchange-confirmed flat."
                 )
 
             if state is None:
@@ -339,7 +339,7 @@ class PositionManager:
             if (direction == "LONG" and desired >= mark) or (direction == "SHORT" and desired <= mark):
                 self._emergency_close(client, symbol, amount)
                 raise ExecutionError(
-                    f"{symbol} trailing level has crossed MARK_PRICE; reduce-only emergency close submitted."
+                    f"{symbol} trailing level has crossed MARK_PRICE; reduce-only emergency close submitted and exchange-confirmed flat."
                 )
 
             replacement = client.place_algo_order(
