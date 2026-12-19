@@ -65,6 +65,17 @@ def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
         quantity=format(abs(amount), "f"),
         client_order_id=f"safeclose-{uuid4().hex[:20]}",
     )
+    # A successful HTTP response only confirms submission, not that the
+    # position is flat. Reconcile against exchange position state before
+    # reporting the emergency close as complete.
+    remaining = _position_for_symbol(client.position_risk(), symbol)
+    if remaining is not None:
+        remaining_amount = Decimal(str(remaining.get("positionAmt", "0")))
+        if remaining_amount != 0:
+            raise ExecutionError(
+                f"{symbol} emergency close was submitted but exchange still reports "
+                f"positionAmt={remaining_amount}; manual intervention required."
+            )
 
 
 def execute_candidate(
