@@ -18,9 +18,11 @@ from eabinance.position_manager import PositionManager
 from eabinance.runtime_lock import acquire_single_instance_lock
 from eabinance.scanner import eligible_usdm_symbols, scan_market
 from eabinance.transaction_delta import TransactionVolumeDelta
+from eabinance.transaction_reconcile import AggregateTradeReconciler, ReconciliationError
 
 SCAN_INTERVAL_SECONDS = 300
 POSITION_MONITOR_INTERVAL_SECONDS = 30
+RECONCILE_SYMBOLS_PER_CYCLE = 100
 
 
 def capacity_released(previous_count: int | None, current_count: int) -> bool:
@@ -43,6 +45,7 @@ def main() -> int:
         stream_symbols = eligible_usdm_symbols(client.exchange_info())
         market_stream = AggregateTradeStream(stream_symbols, transaction_store)
         market_stream.start()
+        reconciler = AggregateTradeReconciler(client, transaction_store)
         position_manager = PositionManager() if settings.demo_order_execution_enabled else None
         try:
             market_memory = MarketBehaviorMemory()
@@ -61,6 +64,7 @@ def main() -> int:
     )
     next_scan = 0.0
     previous_open_count: int | None = None
+    reconcile_offset = 0
     while True:
         started = time.monotonic()
         try:
@@ -79,10 +83,28 @@ def main() -> int:
                 trailing_results = []
 
             if started >= next_scan:
+                reconciliation_failures: list[str] = []
+                through_ms = int(client.server_time()["serverTime"])
+                batch = [
+                    stream_symbols[(reconcile_offset + index) % len(stream_symbols)]
+                    for index in range(min(RECONCILE_SYMBOLS_PER_CYCLE, len(stream_symbols)))
+                ]
+                for reconcile_symbol in batch:
+                    try:
+                        reconciler.reconcile(reconcile_symbol, through_ms=through_ms)
+                    except (BinanceAPIError, ReconciliationError, ValueError, TypeError, OSError):
+                        reconciliation_failures.append(reconcile_symbol)
+                if stream_symbols:
+                    reconcile_offset = (reconcile_offset + len(batch)) % len(stream_symbols)
                 report = scan_market(
                     client, memory=market_memory, transaction_delta=transaction_store
                 )
                 report["aggregate_trade_stream"] = market_stream.status()
+                report["rest_reconciliation"] = {
+                    "symbols_checked": len(batch),
+                    "symbols_failed": reconciliation_failures,
+                    "rotation_symbols_per_cycle": RECONCILE_SYMBOLS_PER_CYCLE,
+                }
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
                     report["execution_results"] = execute_candidates(
