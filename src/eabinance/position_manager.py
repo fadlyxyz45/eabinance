@@ -66,8 +66,21 @@ class PositionStateStore:
 
     def all(self) -> dict[str, dict[str, Any]]:
         with self._db() as db:
-            symbols = [row[0] for row in db.execute("SELECT symbol FROM position_state")]
-        return {symbol: self.get(symbol) for symbol in symbols}
+            rows = db.execute(
+                "SELECT symbol, direction, entry_price, best_price, stop_algo_id, stop_price "
+                "FROM position_state"
+            ).fetchall()
+        return {
+            symbol: {
+                "symbol": symbol,
+                "direction": direction,
+                "entry_price": Decimal(entry_price),
+                "best_price": Decimal(best_price),
+                "stop_algo_id": int(stop_algo_id),
+                "stop_price": Decimal(stop_price),
+            }
+            for symbol, direction, entry_price, best_price, stop_algo_id, stop_price in rows
+        }
 
     def save(
         self, *, symbol: str, direction: str, entry_price: Decimal,
