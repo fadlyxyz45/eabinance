@@ -155,6 +155,7 @@ class TransactionVolumeDelta:
         if source not in {"websocket", "rest"}:
             raise ValueError("source must be websocket or rest")
         trade = Trade.from_payload(payload)
+        conflict = False
         with self._connect() as db:
             existing = db.execute(
                 """SELECT trade_time_ms, price, quantity, buyer_is_maker
@@ -169,57 +170,76 @@ class TransactionVolumeDelta:
                     trade.trade_time_ms, trade.price, trade.quantity, trade.buyer_is_maker
                 )
                 if stored != incoming:
-                    raise InvalidTrade(
-                        f"aggregate trade ID {trade.aggregate_id} conflicts with stored payload"
-                    )
-                return False
-
-            previous = db.execute(
-                "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
-                (symbol,),
-            ).fetchone()
-            db.execute(
-                """INSERT INTO agg_trade
-                (symbol, aggregate_id, trade_time_ms, price, quantity, buyer_is_maker)
-                VALUES (?, ?, ?, ?, ?, ?)""",
-                (symbol, trade.aggregate_id, trade.trade_time_ms, str(trade.price),
-                 str(trade.quantity), int(trade.buyer_is_maker)),
-            )
-            inserted = True
-            if source == "websocket" and previous:
-                last_id, last_time = previous
-                # A delayed lower-ID event can legitimately arrive after a
-                # later event. Persist it, but do not move the stream cursor
-                # backwards or manufacture an inverted missing-ID range.
-                if trade.aggregate_id > last_id:
-                    if trade.trade_time_ms < last_time:
-                        raise InvalidTrade(
-                            "newer aggregate trade ID has an older event timestamp"
-                        )
-                    gap = int(trade.aggregate_id > last_id + 1)
-                    if gap:
-                        db.execute(
-                            """INSERT OR IGNORE INTO unresolved_gap
-                               (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
-                               VALUES (?, ?, ?, ?, ?)""",
-                            (
-                                symbol, last_id + 1, trade.aggregate_id - 1,
-                                last_time, trade.trade_time_ms,
-                            ),
-                        )
+                    # Keep the conflicting row untouched and force a full
+                    # REST ID-range reconciliation before any signal can use it.
                     db.execute(
-                        """UPDATE stream_state SET last_event_time_ms=?,
-                        last_aggregate_id=?, gap_detected=MAX(gap_detected, ?)
-                        WHERE symbol=?""",
-                        (trade.trade_time_ms, trade.aggregate_id, gap, symbol),
+                        """INSERT OR IGNORE INTO unresolved_gap
+                           (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (
+                            symbol, trade.aggregate_id, trade.aggregate_id,
+                            min(int(existing[0]), trade.trade_time_ms),
+                            max(int(existing[0]), trade.trade_time_ms),
+                        ),
                     )
-            elif source == "websocket":
+                    db.execute(
+                        "UPDATE stream_state SET gap_detected=1 WHERE symbol=?", (symbol,)
+                    )
+                    conflict = True
+                else:
+                    return False
+
+            if not conflict:
+                previous = db.execute(
+                    "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
+                    (symbol,),
+                ).fetchone()
                 db.execute(
-                    """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id)
-                    VALUES(?,?,?)""",
-                    (symbol, trade.trade_time_ms, trade.aggregate_id),
+                    """INSERT INTO agg_trade
+                    (symbol, aggregate_id, trade_time_ms, price, quantity, buyer_is_maker)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (symbol, trade.aggregate_id, trade.trade_time_ms, str(trade.price),
+                     str(trade.quantity), int(trade.buyer_is_maker)),
                 )
-        return inserted
+                if source == "websocket" and previous:
+                    last_id, last_time = previous
+                    # A delayed lower-ID event can legitimately arrive after a
+                    # later event. Persist it, but do not move the stream cursor
+                    # backwards or manufacture an inverted missing-ID range.
+                    if trade.aggregate_id > last_id:
+                        if trade.trade_time_ms < last_time:
+                            raise InvalidTrade(
+                                "newer aggregate trade ID has an older event timestamp"
+                            )
+                        gap = int(trade.aggregate_id > last_id + 1)
+                        if gap:
+                            db.execute(
+                                """INSERT OR IGNORE INTO unresolved_gap
+                                   (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                                   VALUES (?, ?, ?, ?, ?)""",
+                                (
+                                    symbol, last_id + 1, trade.aggregate_id - 1,
+                                    last_time, trade.trade_time_ms,
+                                ),
+                            )
+                        db.execute(
+                            """UPDATE stream_state SET last_event_time_ms=?,
+                            last_aggregate_id=?, gap_detected=MAX(gap_detected, ?)
+                            WHERE symbol=?""",
+                            (trade.trade_time_ms, trade.aggregate_id, gap, symbol),
+                        )
+                elif source == "websocket":
+                    db.execute(
+                        """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id)
+                        VALUES(?,?,?)""",
+                        (symbol, trade.trade_time_ms, trade.aggregate_id),
+                    )
+        if conflict:
+            raise InvalidTrade(
+                f"aggregate trade ID {trade.aggregate_id} conflicts with stored payload; "
+                "REST reconciliation is required"
+            )
+        return True
 
     def mark_reconciled(
         self, symbol: str, *, through_ms: int, last_aggregate_id: int,
