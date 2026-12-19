@@ -1,3 +1,5 @@
+import pytest
+
 from eabinance.market_memory import MarketBehaviorMemory
 
 
@@ -16,7 +18,7 @@ def test_market_memory_resolves_forward_outcome_for_long_and_short(tmp_path):
     )
     assert second["resolved_observations"] == 1
     assert second["win_rate"] == 1.0
-    assert second["average_signed_return_bps"] == 100.0
+    assert second["average_signed_return_bps"] == pytest.approx(100.0)
     assert second["advisory_only"] is True
 
     memory.observe(
@@ -29,7 +31,7 @@ def test_market_memory_resolves_forward_outcome_for_long_and_short(tmp_path):
     )
     assert short["resolved_observations"] == 1
     assert short["win_rate"] == 1.0
-    assert short["average_signed_return_bps"] == 100.0
+    assert short["average_signed_return_bps"] == pytest.approx(100.0)
 
 
 def test_market_memory_does_not_resolve_before_fixed_horizon(tmp_path):
