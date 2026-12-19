@@ -94,6 +94,15 @@ class TransactionVolumeDelta:
                 end_time_ms INTEGER NOT NULL,
                 PRIMARY KEY(symbol, first_missing_id, last_missing_id)
             )""")
+            # Preserve pre-migration gap state conservatively. Existing gaps
+            # have no recorded time bounds, so invalidate all bars until a
+            # complete ID-range reconciliation proves recovery.
+            db.execute(
+                """INSERT OR IGNORE INTO unresolved_gap
+                   (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                   SELECT symbol, 0, 0, 0, 9223372036854775807
+                   FROM stream_state WHERE gap_detected=1"""
+            )
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30)
@@ -223,6 +232,7 @@ class TransactionVolumeDelta:
             bucket["sell" if maker else "buy"] += Decimal(quantity_text)
         result = []
         cumulative_delta = Decimal(0)
+        cvd_start_time_ms = min((row[0] for row in rows), default=None)
         for start, values in sorted(buckets.items()):
             end = start + width
             if end + grace_ms > now:
@@ -239,6 +249,7 @@ class TransactionVolumeDelta:
                 "delta_base": str(buy - sell),
                 "delta_ratio": str((buy - sell) / total) if total else "0",
                 "cvd_base": str(cumulative_delta),
+                "cvd_start_time_ms": cvd_start_time_ms,
                 "status": "VALID" if valid else "INVALID",
                 "reason": None if valid else "gap_overlap" if overlaps_gap else "unreconciled",
             })
