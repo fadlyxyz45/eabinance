@@ -148,7 +148,7 @@ class AggregateTradeReconciler:
         Older database rows and gaps are retained. Only the window fetched and
         proven contiguous by aggregate trade ID is eligible for certification.
         """
-        start_ms = max(1, through_ms - self.bootstrap_lookback_ms)
+        start_ms = _aligned_window_start(through_ms, self.bootstrap_lookback_ms)
         inserted = 0
         pages = 0
         expected_id: int | None = None
