@@ -131,6 +131,73 @@ def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
         )
 
 
+def _submit_protective_order(
+    client: BinanceDemoReadOnlyClient, *, symbol: str, side: str,
+    order_type: str, trigger_price: str, client_algo_id: str,
+) -> dict[str, Any]:
+    """Submit once; reconcile an ambiguous POST by its stable client Algo ID."""
+    try:
+        response = client.place_algo_order(
+            symbol=symbol, side=side, order_type=order_type,
+            trigger_price=trigger_price, client_algo_id=client_algo_id,
+        )
+    except BinanceAPIError as submit_error:
+        # A transport failure or malformed response may hide an accepted order.
+        # Never repeat the POST: query the exact clientAlgoId instead.
+        try:
+            response = client.query_algo_order(
+                symbol, client_algo_id=client_algo_id
+            )
+        except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError) as query_error:
+            raise ExecutionError(
+                f"{symbol} {order_type} submission outcome is unknown and "
+                "clientAlgoId reconciliation failed; immediate exchange review required."
+            ) from query_error
+        if response.get("clientAlgoId") not in (None, client_algo_id):
+            raise ExecutionError(
+                f"{symbol} {order_type} reconciliation returned a different clientAlgoId."
+            ) from submit_error
+    if (
+        response.get("algoStatus") != "NEW"
+        or response.get("algoId") is None
+        or response.get("clientAlgoId", client_algo_id) != client_algo_id
+    ):
+        raise ExecutionError(
+            f"{symbol} {order_type} was not exchange-confirmed active by clientAlgoId."
+        )
+    return response
+
+
+def _cancel_and_verify_protective_order(
+    client: BinanceDemoReadOnlyClient, *, symbol: str, client_algo_id: str,
+) -> None:
+    """Cancel only the exact order created by this execution and verify terminal state."""
+    try:
+        current = client.query_algo_order(symbol, client_algo_id=client_algo_id)
+    except BinanceAPIError as exc:
+        # Binance -2013 means this exact order does not exist; other failures
+        # are inconclusive and must not be treated as successful cleanup.
+        if "Binance code -2013" in str(exc):
+            return
+        raise
+    if current.get("clientAlgoId") not in (None, client_algo_id):
+        raise ExecutionError(f"{symbol} Algo Order identity mismatch during cleanup.")
+    status = str(current.get("algoStatus", "")).upper()
+    if status == "NEW":
+        algo_id = current.get("algoId")
+        if isinstance(algo_id, bool) or not isinstance(algo_id, int):
+            raise ExecutionError(f"{symbol} active protective order has no valid algoId.")
+        client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
+        current = client.query_algo_order(symbol, client_algo_id=client_algo_id)
+        if current.get("clientAlgoId") not in (None, client_algo_id):
+            raise ExecutionError(f"{symbol} Algo Order identity mismatch after cancellation.")
+        status = str(current.get("algoStatus", "")).upper()
+    if status not in {"CANCELED", "FINISHED", "EXPIRED", "REJECTED"}:
+        raise ExecutionError(
+            f"{symbol} protective order cleanup is unverified (algoStatus={status or 'UNKNOWN'})."
+        )
+
+
 def execute_candidate(
     client: BinanceDemoReadOnlyClient,
     candidate: dict[str, Any],
@@ -198,6 +265,12 @@ def execute_candidate(
     latest_positions = latest_account.get("positions")
     if not isinstance(latest_positions, list):
         raise ExecutionError("Latest account response is missing positions.")
+    available_balance = _positive_response_decimal(latest_account.get("availableBalance"))
+    if available_balance is None or available_balance < sizing["margin"]:
+        raise ExecutionError(
+            f"{symbol} availableBalance is missing, invalid, or below the required "
+            f"{sizing['margin']} USDT margin; refusing MARKET submission."
+        )
     if count_open_positions(latest_positions) >= MAX_OPEN_POSITIONS:
         return {"symbol": symbol, "status": "SKIPPED", "reason": "global position cap reached before submit"}
     if _position_for_symbol(latest_positions, symbol):
@@ -326,26 +399,24 @@ def execute_candidate(
             client, symbol=symbol, direction=direction,
             order_type="STOP_MARKET", trigger_price=bracket["stop_loss"],
         )
-        sl_order = client.place_algo_order(
-            symbol=symbol,
-            side=protective_side,
+        sl_client_id = f"sl-{uuid4().hex}"
+        sl_order = _submit_protective_order(
+            client, symbol=symbol, side=protective_side,
             order_type="STOP_MARKET",
             trigger_price=format(bracket["stop_loss"], "f"),
+            client_algo_id=sl_client_id,
         )
-        if sl_order.get("algoStatus") != "NEW" or sl_order.get("algoId") is None:
-            raise ExecutionError(f"{symbol} STOP_MARKET acceptance could not be confirmed.")
         _validate_trigger_against_mark(
             client, symbol=symbol, direction=direction,
             order_type="TAKE_PROFIT_MARKET", trigger_price=bracket["take_profit"],
         )
-        tp_order = client.place_algo_order(
-            symbol=symbol,
-            side=protective_side,
+        tp_client_id = f"tp-{uuid4().hex}"
+        tp_order = _submit_protective_order(
+            client, symbol=symbol, side=protective_side,
             order_type="TAKE_PROFIT_MARKET",
             trigger_price=format(bracket["take_profit"], "f"),
+            client_algo_id=tp_client_id,
         )
-        if tp_order.get("algoStatus") != "NEW" or tp_order.get("algoId") is None:
-            raise ExecutionError(f"{symbol} TAKE_PROFIT_MARKET acceptance could not be confirmed.")
 
         # Keep the runtime trailing manager's durable state aligned with the
         # exchange-confirmed initial STOP_MARKET before reporting success.
@@ -375,12 +446,17 @@ def execute_candidate(
             ) from close_exc
 
         cleanup_errors: list[str] = []
-        for protective in (sl_order, tp_order):
-            if protective and protective.get("algoId") is not None:
-                try:
-                    client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
-                except (BinanceAPIError, OSError, TypeError, ValueError, KeyError) as cancel_exc:
-                    cleanup_errors.append(type(cancel_exc).__name__)
+        for client_algo_id in (
+            locals().get("sl_client_id"), locals().get("tp_client_id")
+        ):
+            if client_algo_id is None:
+                continue
+            try:
+                _cancel_and_verify_protective_order(
+                    client, symbol=symbol, client_algo_id=client_algo_id
+                )
+            except (BinanceAPIError, OSError, ExecutionError, TypeError, ValueError, KeyError) as cancel_exc:
+                cleanup_errors.append(type(cancel_exc).__name__)
 
         # Preserve sanitized Binance API diagnostics so a Demo rejection can be
         # fixed from evidence. BinanceAPIError exposes only HTTP status, code and
