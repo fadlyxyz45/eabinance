@@ -18,6 +18,12 @@ Python bot foundation for Binance USD-M Futures Demo.
 - Replaces a stop by placing and confirming the new close-all STOP_MARKET first, persisting its Algo ID, and only then canceling the old stop. A failed replacement leaves the previous stop active; a failed cancellation leaves both stops active.
 - Recovers state after restart from the exchange's open STOP_MARKET Algo Order. If an open position has no confirmed protective stop, it submits a reduce-only emergency MARKET close and blocks new entries for that cycle.
 
+## Transaction-level Volume Delta telemetry
+
+The separate `eabinance.transaction_delta.TransactionVolumeDelta` store accepts Binance USD-M Futures `aggTrade` payloads and persists them in SQLite with a per-symbol aggregate-trade-ID deduplication key. Binance's `m=false` means buyer-initiated taker volume; `m=true` means seller-initiated taker volume. Quantities are base-asset units. It derives closed M5/M15 buy volume, sell volume, delta, delta ratio, and cumulative delta. Bars remain `INVALID` until a caller has completed REST `/fapi/v1/aggTrades` reconciliation through the bar close and cleared any detected stream gap. The client exposes a bounded `agg_trades()` read method (up to 1,000 rows per request); REST backfill must respect Binance's 48-hour history window and paginate without skipping IDs.
+
+This is telemetry only in this change. It is deliberately not connected to scanner signal confirmation or order execution; the existing Kline-derived Order Flow remains unchanged. A production stream supervisor, reconnect/backfill orchestration, and runtime signal integration must be separately validated before this data can influence trading decisions.
+
 ## Execution mode
 
 The runner scans every five minutes. It is read-only by default. MARKET order execution is enabled only when the local .env contains:
