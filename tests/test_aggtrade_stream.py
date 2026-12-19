@@ -21,7 +21,6 @@ class FakeWebSocketApp:
 
 def test_stream_subscribes_in_batches_and_ingests_combined_aggtrade(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
-    app = FakeWebSocketApp(DEMO_MARKET_STREAM_URL)
     stream = AggregateTradeStream(
         ["ETHUSDT", "BTCUSDT"],
         store,
