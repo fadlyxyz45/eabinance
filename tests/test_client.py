@@ -238,7 +238,7 @@ def test_klines_rejects_invalid_parameters(symbol, interval, limit):
         make_client().klines(symbol, interval, limit)
 
 
-def test_client_exposes_only_read_methods():
+def test_client_exposes_only_supported_methods():
     public_methods = {
         name
         for name in dir(BinanceDemoReadOnlyClient)
@@ -261,6 +261,7 @@ def test_client_exposes_only_read_methods():
         "position_risk",
         "query_order",
         "server_time",
+        "set_leverage",
         "symbol_config",
         "ticker_price",
     }
@@ -345,3 +346,27 @@ def test_http_error_does_not_expose_other_response_fields():
     assert "sensitive-signature" not in message
     assert "apiKey" not in message
     assert "signature" not in message
+
+
+def test_set_leverage_is_signed_post_to_fixed_demo_endpoint():
+    session = FakeSession(FakeResponse({"symbol": "BTCUSDT", "leverage": 3}))
+    client = make_client(session)
+
+    assert client.set_leverage(symbol="BTCUSDT", leverage=3) == {
+        "symbol": "BTCUSDT", "leverage": 3
+    }
+    url, data, _, allow_redirects = session.post_calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/leverage"
+    assert data["symbol"] == "BTCUSDT"
+    assert data["leverage"] == 3
+    assert data["signature"]
+    assert allow_redirects is False
+
+
+@pytest.mark.parametrize(
+    ("symbol", "leverage"),
+    [("btcusdt", 3), ("BTCUSDT", 0), ("BTCUSDT", 126), ("BTCUSDT", True)],
+)
+def test_set_leverage_rejects_invalid_parameters(symbol, leverage):
+    with pytest.raises(ValueError):
+        make_client().set_leverage(symbol=symbol, leverage=leverage)
