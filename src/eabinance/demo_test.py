@@ -17,6 +17,17 @@ from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
 
 
+def _api_bool(value: Any) -> bool:
+    """Normalize Binance boolean fields across JSON and string responses."""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value == 1
+    return False
+
+
 def run_demo_test(client: Any) -> dict[str, Any]:
     """Open up to the global three-position limit on a clean Demo account."""
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
@@ -91,7 +102,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
             str(order.get("orderType", order.get("type", ""))).upper()
             for order in active_algos
             if order.get("algoStatus", "NEW") == "NEW"
-            and order.get("closePosition") is True
+            and _api_bool(order.get("closePosition"))
         }
         missing = {"STOP_MARKET", "TAKE_PROFIT_MARKET"} - confirmed_types
         if missing:
