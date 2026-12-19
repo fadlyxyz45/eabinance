@@ -222,7 +222,7 @@ def execute_candidate(
             entry = reconciled_entry
             order_status = str(entry.get("status", "UNKNOWN")).upper()
             executed_quantity = _positive_response_decimal(entry.get("executedQty"))
-        except Exception:
+        except (BinanceAPIError, OSError, AttributeError, KeyError, TypeError, ValueError):
             executed_quantity = None
     if executed_quantity is None:
         try:
@@ -255,7 +255,7 @@ def execute_candidate(
                 )
             entry = reconciled_entry
             fill_price = _positive_response_decimal(entry.get("avgPrice"))
-        except Exception:
+        except (BinanceAPIError, OSError, AttributeError, KeyError, TypeError, ValueError):
             fill_price = None
     if fill_price is None:
         try:
