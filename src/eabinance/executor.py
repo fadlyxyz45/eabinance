@@ -92,22 +92,49 @@ def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
 
 def _filters(info: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
     filters = {item.get("filterType"): item for item in info.get("filters", [])}
-    # MARKET orders are governed by MARKET_LOT_SIZE when the exchange
-    # publishes it; LOT_SIZE is only a compatibility fallback.
-    lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
+    market_lot = filters.get("MARKET_LOT_SIZE")
+    lot = filters.get("LOT_SIZE")
     price = filters.get("PRICE_FILTER")
     notional = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL")
-    if not isinstance(lot, dict) or not isinstance(price, dict):
-        raise ExecutionError("Exchange metadata is missing LOT_SIZE or PRICE_FILTER.")
-    min_notional = Decimal(str(notional.get("notional", notional.get("minNotional", "0")))) if notional else Decimal(0)
-    return (
-        Decimal(str(lot["stepSize"])),
-        Decimal(str(lot["minQty"])),
-        Decimal(str(lot["maxQty"])),
-        Decimal(str(price["tickSize"])),
-        min_notional,
-    )
+    if not isinstance(price, dict):
+        raise ExecutionError("Exchange metadata is missing PRICE_FILTER.")
 
+    def valid_lot(candidate: Any) -> tuple[Decimal, Decimal, Decimal] | None:
+        if not isinstance(candidate, dict):
+            return None
+        try:
+            step = Decimal(str(candidate["stepSize"]))
+            minimum = Decimal(str(candidate["minQty"]))
+            maximum = Decimal(str(candidate["maxQty"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            return None
+        if (
+            not step.is_finite() or step <= 0
+            or not minimum.is_finite() or minimum <= 0
+            or not maximum.is_finite() or maximum <= 0
+            or minimum > maximum
+        ):
+            return None
+        return step, minimum, maximum
+
+    # Prefer MARKET_LOT_SIZE only when all sizing bounds are valid.
+    # Fall back to LOT_SIZE when Binance publishes unusable MARKET bounds.
+    lot_values = valid_lot(market_lot) or valid_lot(lot)
+    if lot_values is None:
+        raise ExecutionError(
+            "Exchange metadata has no valid positive MARKET_LOT_SIZE or LOT_SIZE bounds."
+        )
+    try:
+        tick = Decimal(str(price["tickSize"]))
+        min_notional = Decimal(
+            str(notional.get("notional", notional.get("minNotional", "0")))
+        ) if notional else Decimal(0)
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        raise ExecutionError("Exchange PRICE_FILTER or minimum-notional metadata is invalid.") from None
+    if not tick.is_finite() or tick <= 0 or not min_notional.is_finite() or min_notional < 0:
+        raise ExecutionError("Exchange PRICE_FILTER or minimum-notional metadata is invalid.")
+    step, minimum, maximum = lot_values
+    return step, minimum, maximum, tick, min_notional
 
 def _position_for_symbol(positions: list[dict[str, Any]], symbol: str) -> dict[str, Any] | None:
     return next(
@@ -482,8 +509,20 @@ def execute_candidate(
     info = _symbol_info(exchange_info, symbol)
     step, min_qty, max_qty, tick, min_notional = _filters(info)
 
-    # Set the requested leverage for this symbol before sizing or submitting entry.
-    # The symbol is confirmed flat above, so this cannot alter an existing position.
+    # Validate exchange filters and calculate sizing before changing symbol leverage.
+    # Invalid metadata must never cause an account configuration mutation.
+    market_price = _positive_response_decimal(client.ticker_price(symbol).get("price"))
+    if market_price is None:
+        raise ExecutionError(f"{symbol} MARKET reference price is missing or invalid.")
+    sizing = calculate_order_size(
+        reference_price=market_price,
+        current_leverage=Decimal(TARGET_LEVERAGE),
+        quantity_step=step,
+        min_quantity=min_qty,
+        max_quantity=max_qty,
+        min_notional=min_notional if min_notional > 0 else None,
+    )
+
     leverage_response = client.set_leverage(symbol=symbol, leverage=TARGET_LEVERAGE)
     try:
         leverage = Decimal(str(leverage_response["leverage"]))
@@ -491,15 +530,6 @@ def execute_candidate(
         raise ExecutionError(f"Binance did not confirm {TARGET_LEVERAGE}x leverage for {symbol}.") from None
     if not leverage.is_finite() or leverage != Decimal(TARGET_LEVERAGE):
         raise ExecutionError(f"Binance did not confirm {TARGET_LEVERAGE}x leverage for {symbol}.")
-    market_price = Decimal(str(client.ticker_price(symbol)["price"]))
-    sizing = calculate_order_size(
-        reference_price=market_price,
-        current_leverage=leverage,
-        quantity_step=step,
-        min_quantity=min_qty,
-        max_quantity=max_qty,
-        min_notional=min_notional if min_notional > 0 else None,
-    )
 
     # Re-read global position state immediately before sending the MARKET order.
     latest_account = client.account()
