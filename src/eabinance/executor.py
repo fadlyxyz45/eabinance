@@ -134,7 +134,6 @@ def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
 def execute_candidate(
     client: BinanceDemoReadOnlyClient,
     candidate: dict[str, Any],
-    *,
 ) -> dict[str, Any]:
     """Execute one aligned flow candidate with fixed margin and post-fill brackets.
 
