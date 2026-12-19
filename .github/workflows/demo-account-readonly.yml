@@ -38,9 +38,22 @@ jobs:
 
               print(f"{path}: HTTP {status}")
               if status == 451:
-                  print("BLOCKED: upstream returned HTTP 451; credentials will not be used.")
+                  details = (
+                      f"Binance Demo returned HTTP 451 for {path}. "
+                      "The hosted runner is blocked upstream; public connectivity is "
+                      "UNVERIFIED. Account credentials were not used and the signed "
+                      "read-only account audit was skipped."
+                  )
+                  print(f"DEMO_PREFLIGHT_BLOCKED: {details}")
+                  print("::warning::Binance Demo connectivity BLOCKED / UNVERIFIED (HTTP 451); account audit skipped.")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                      summary.write("## Binance Demo account preflight: BLOCKED / UNVERIFIED\\n\\n")
+                      summary.write(details + "\\n\\n")
+                      summary.write("- API credentials: not used\\n")
+                      summary.write("- Signed account audit: skipped\\n")
+                      summary.write("- Order endpoints: not called\\n")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                      output.write("blocked=true\n")
+                      output.write("blocked=true\\n")
                   raise SystemExit(0)
               if status != 200:
                   raise SystemExit(f"Public Demo endpoint failed: HTTP {status}")
