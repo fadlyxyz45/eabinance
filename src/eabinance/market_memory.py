@@ -6,6 +6,7 @@ signal, ranking, sizing, or execution permission.
 """
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 from pathlib import Path
@@ -74,7 +75,7 @@ class MarketBehaviorMemory:
         price = float(reference_price)
         m5 = float(m5_delta_ratio)
         m15 = float(m15_delta_ratio)
-        if not all(map(lambda value: value == value and abs(value) != float("inf"), (price, m5, m15))):
+        if not all(math.isfinite(value) for value in (price, m5, m15)):
             raise ValueError("market observation values must be finite")
         if price <= 0:
             raise ValueError("reference_price must be positive")
