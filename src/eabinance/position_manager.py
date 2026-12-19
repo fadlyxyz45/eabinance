@@ -150,7 +150,7 @@ class PositionManager:
                 quantity=format(abs(amount), "f"),
                 client_order_id=f"trailclose-{uuid4().hex[:20]}",
             )
-        except Exception as exc:
+        except (BinanceAPIError, OSError) as exc:
             # A transport/API error can leave the submission outcome uncertain.
             # Never retry; reconcile the live position first.
             submission_error = exc
@@ -164,7 +164,7 @@ class PositionManager:
                 ),
                 None,
             )
-        except Exception as exc:
+        except (BinanceAPIError, OSError, TypeError, ValueError, KeyError, ArithmeticError) as exc:
             raise ExecutionError(
                 f"{symbol} emergency-close outcome could not be verified; "
                 "manual exchange reconciliation is required."
