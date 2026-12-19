@@ -566,7 +566,7 @@ def execute_candidate(
             "order_id": entry.get("orderId"),
             "order_status": order_status,
             "executed_quantity": str(executed_quantity),
-            "average_fill_price": str(entry.get("avgPrice", "")),
+            "average_fill_price": str(fill_price),
         },
     )
 
@@ -779,6 +779,7 @@ def execute_candidate(
         "stop_algo_id": sl_order.get("algoId"),
         "take_profit_algo_id": tp_order.get("algoId"),
         "risk_reference_symbol": symbol,
+        "audit_correlation_id": correlation_id,
     }
 
 
