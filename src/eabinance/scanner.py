@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from decimal import Decimal
 from typing import Any
@@ -35,7 +36,7 @@ def _transaction_bar_rejection_reason(
     if any(isinstance(value, bool) or not isinstance(value, int) for value in starts):
         return "invalid_timestamps"
     width = 300_000 if interval == "5m" else 900_000
-    if any(right - left != width for left, right in zip(starts, starts[1:])):
+    if any(right - left != width for left, right in itertools.pairwise(starts)):
         return "non_contiguous_bars"
     coverage_start = selected[0].get("cvd_start_time_ms")
     if (
@@ -228,3 +229,4 @@ def scan_market(
         "ranked_candidates": candidates,
         "execution": "NOT IMPLEMENTED - READ ONLY",
     }
+}
