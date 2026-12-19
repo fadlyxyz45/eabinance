@@ -218,9 +218,14 @@ def _cancel_and_verify_protective_order(
         if isinstance(algo_id, bool) or not isinstance(algo_id, int):
             raise ExecutionError(f"{symbol} active protective order has no valid algoId.")
         client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
-        current = _query_algo_by_client_id(
-            client, symbol=symbol, client_algo_id=client_algo_id
-        )
+        try:
+            current = _query_algo_by_client_id(
+                client, symbol=symbol, client_algo_id=client_algo_id
+            )
+        except BinanceAPIError as exc:
+            if "Binance code -2013" in str(exc):
+                return
+            raise
         if current.get("clientAlgoId") not in (None, client_algo_id):
             raise ExecutionError(f"{symbol} Algo Order identity mismatch after cancellation.")
         status = str(current.get("algoStatus", "")).upper()
