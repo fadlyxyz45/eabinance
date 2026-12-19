@@ -64,7 +64,6 @@ def main() -> int:
     )
     next_scan = 0.0
     previous_open_count: int | None = None
-    reconcile_offset = 0
     while True:
         started = time.monotonic()
         try:
@@ -85,17 +84,14 @@ def main() -> int:
             if started >= next_scan:
                 reconciliation_failures: list[str] = []
                 through_ms = int(client.server_time()["serverTime"])
-                batch = [
-                    stream_symbols[(reconcile_offset + index) % len(stream_symbols)]
-                    for index in range(min(RECONCILE_SYMBOLS_PER_CYCLE, len(stream_symbols)))
-                ]
+                batch = transaction_store.next_reconciliation_batch(
+                    stream_symbols, batch_size=RECONCILE_SYMBOLS_PER_CYCLE
+                )
                 for reconcile_symbol in batch:
                     try:
                         reconciler.reconcile(reconcile_symbol, through_ms=through_ms)
                     except (BinanceAPIError, ReconciliationError, ValueError, TypeError, OSError):
                         reconciliation_failures.append(reconcile_symbol)
-                if stream_symbols:
-                    reconcile_offset = (reconcile_offset + len(batch)) % len(stream_symbols)
                 report = scan_market(
                     client, memory=market_memory, transaction_delta=transaction_store
                 )
