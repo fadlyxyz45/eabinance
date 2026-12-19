@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from eabinance.client import BinanceAPIError
 from eabinance.position_manager import PositionManager, PositionStateStore, _round_stop
 
 
@@ -55,9 +56,25 @@ class FakeManagerClient:
             "symbol": kwargs["symbol"], "algoId": 11, "orderType": "STOP_MARKET",
             "side": kwargs["side"], "triggerPrice": kwargs["trigger_price"],
             "algoStatus": "NEW", "closePosition": True,
+            "clientAlgoId": kwargs.get("client_algo_id"),
         }
         self.orders.append(order)
-        return {"algoId": 11, "algoStatus": "NEW"}
+        return {
+            "algoId": 11, "algoStatus": "NEW",
+            "clientAlgoId": kwargs.get("client_algo_id"),
+        }
+
+    def query_algo_order(self, symbol, *, client_algo_id):
+        matches = [
+            order for order in self.orders
+            if order.get("symbol") == symbol
+            and order.get("clientAlgoId") == client_algo_id
+        ]
+        if len(matches) != 1:
+            raise BinanceAPIError(
+                "Binance Demo returned HTTP 400; Binance code -2013; Order does not exist."
+            )
+        return dict(matches[0])
 
     def cancel_algo_order(self, **kwargs):
         self.canceled.append(kwargs)
@@ -435,3 +452,70 @@ def test_crossed_take_profit_emergency_closes_and_cleans_up_bracket(tmp_path):
     assert len(client.closed) == 1
     assert {item["algo_id"] for item in client.canceled} == {10, 20}
     assert client.position_risk()[0]["positionAmt"] == "0"
+
+
+def test_trailing_replacement_timeout_is_reconciled_without_duplicate_post(tmp_path):
+    class AcceptedThenTimeoutClient(FakeManagerClient):
+        def place_algo_order(self, **kwargs):
+            super().place_algo_order(**kwargs)
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = AcceptedThenTimeoutClient(mark="110")
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "TRAILING_STOP_UPDATED"
+    assert len(client.placed) == 1
+    assert client.placed[0]["client_algo_id"].startswith("trail-")
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+
+
+def test_unknown_trailing_replacement_keeps_old_stop_and_never_retries(tmp_path):
+    class UnknownOutcomeClient(FakeManagerClient):
+        def place_algo_order(self, **kwargs):
+            super().place_algo_order(**kwargs)
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+        def query_algo_order(self, symbol, *, client_algo_id):
+            raise BinanceAPIError("Binance Demo GET failed at the transport layer.")
+
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = UnknownOutcomeClient(mark="110")
+
+    with pytest.raises(Exception, match="outcome is unknown"):
+        PositionManager(store).monitor(client)
+
+    assert len(client.placed) == 1
+    assert client.canceled == []
+    assert store.get("BTCUSDT")["stop_algo_id"] == 10
+    assert {order["algoId"] for order in client.orders if order["orderType"] == "STOP_MARKET"} == {10, 11}
+
+
+def test_unverified_old_stop_cancellation_keeps_both_stops_for_reconciliation(tmp_path):
+    class CancelNotEffectiveClient(FakeManagerClient):
+        def cancel_algo_order(self, **kwargs):
+            self.canceled.append(kwargs)
+            return {"algoId": kwargs["algo_id"]}
+
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    client = CancelNotEffectiveClient(mark="110")
+
+    with pytest.raises(Exception, match="cancellation was not verified"):
+        PositionManager(store).monitor(client)
+
+    assert store.get("BTCUSDT")["stop_algo_id"] == 11
+    assert {order["algoId"] for order in client.orders if order["orderType"] == "STOP_MARKET"} == {10, 11}
