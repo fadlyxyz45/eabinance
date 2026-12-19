@@ -18,13 +18,14 @@ def test_eligible_symbols_filters_to_active_usdt_perpetuals():
 
 def make_rows(interval="5m", open_price="100", close_price="101", taker_buy="60"):
     step = 300_000 if interval == "5m" else 900_000
+    base = 11_900_000 - (12 * step) - 60_000 + 1
     completed = [
-        [1_000_000 + i * step, open_price, "102", "99", close_price, "100",
-         1_000_000 + (i + 1) * step - 1, "0", 10, taker_buy, "0", "0"]
+        [base + i * step, open_price, "102", "99", close_price, "100",
+         base + (i + 1) * step - 1, "0", 10, taker_buy, "0", "0"]
         for i in range(12)
     ]
-    return completed + [[1_000_000 + 12 * step, "100", "102", "99", "101", "100",
-                         1_000_000 + 13 * step - 1, "0", 10, "60", "0", "0"]]
+    return completed + [[base + 12 * step, "100", "102", "99", "101", "100",
+                         base + 13 * step - 1, "0", 10, "60", "0", "0"]]
 
 
 class FakeClient:
