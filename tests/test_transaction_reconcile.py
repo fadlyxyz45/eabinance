@@ -224,18 +224,28 @@ def test_existing_legacy_store_bootstraps_recent_window_and_recovers_legacy_gap(
     bounds = store.reconciliation_bounds("BTCUSDT")
     assert bounds["reconciled_from_ms"] == 50_000
     assert bounds["reconciled_through_ms"] == 300_000
-    assert bounds["unresolved_gaps"] == 0
+    assert bounds["unresolved_gaps"] == 1
+    with store._connect() as db:
+        legacy_gap = db.execute(
+            "SELECT start_time_ms, end_time_ms FROM unresolved_gap WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+    assert legacy_gap == (0, 49_999)
     bars = store.aggregate("BTCUSDT", "5m", now_ms=302_000)
     assert bars and all(bar["status"] == "VALID" for bar in bars)
 
 
 def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
-    store.ingest("BTCUSDT", trade(100, 10_000))
-    store.ingest("BTCUSDT", trade(102, 150_000))
-    client = FakeAggTradeClient([
-        trade(101, 100_000), trade(102, 150_000),
-    ])
+    store.ingest("BTCUSDT", trade(100, 10_000), source="rest")
+    with store._connect() as db:
+        db.execute(
+            """INSERT INTO unresolved_gap
+               (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+               VALUES (?, ?, ?, ?, ?)""",
+            ("BTCUSDT", 101, 101, 10_000, 40_000),
+        )
+    client = FakeAggTradeClient([trade(102, 250_000)])
 
     result = AggregateTradeReconciler(
         client, store, page_limit=2, bootstrap_lookback_ms=250_000
@@ -245,3 +255,9 @@ def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
     bounds = store.reconciliation_bounds("BTCUSDT")
     assert bounds["reconciled_from_ms"] == 50_000
     assert bounds["unresolved_gaps"] == 1
+    with store._connect() as db:
+        gap = db.execute(
+            "SELECT start_time_ms, end_time_ms FROM unresolved_gap WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+    assert gap == (10_000, 40_000)
