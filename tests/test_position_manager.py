@@ -138,7 +138,7 @@ def test_failed_old_stop_cancel_leaves_both_protective_orders(tmp_path):
     client = FakeManagerClient(mark="110", fail_cancel=True)
     with pytest.raises(RuntimeError, match="cancel rejected"):
         PositionManager(store).monitor(client)
-    assert {o["algoId"] for o in client.orders} == {10, 11}
+    assert {o["algoId"] for o in client.orders} == {10, 11, 20}
     assert store.get("BTCUSDT")["stop_algo_id"] == 11
 
 
@@ -193,7 +193,7 @@ def test_next_cycle_retries_cleanup_of_old_stop_after_cancel_failure(tmp_path):
     client.fail_cancel = False
     result = PositionManager(store).monitor(client)
     assert result[0]["status"] == "STOP_UNCHANGED"
-    assert {o["algoId"] for o in client.orders} == {11}
+    assert {o["algoId"] for o in client.orders} == {11, 20}
     assert client.canceled[-1] == {"symbol": "BTCUSDT", "algo_id": 10}
 
 
@@ -293,7 +293,7 @@ def test_untracked_tighter_exchange_stop_is_adopted_and_looser_stop_removed(tmp_
     assert store.get("BTCUSDT")["stop_algo_id"] == 11
     assert store.get("BTCUSDT")["stop_price"] == Decimal(98)
     assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
-    assert [order["algoId"] for order in client.orders] == [11]
+    assert [order["algoId"] for order in client.orders] == [20, 11]
     assert client.closed == []
 
 
@@ -343,7 +343,10 @@ def test_orphaned_position_cleanup_cancels_string_true_close_all_stop(tmp_path):
     result = PositionManager(store).monitor(client)
 
     assert result == []
-    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+    assert client.canceled == [
+        {"symbol": "BTCUSDT", "algo_id": 10},
+        {"symbol": "BTCUSDT", "algo_id": 20},
+    ]
     assert client.orders == []
     assert store.get("BTCUSDT") is None
 
