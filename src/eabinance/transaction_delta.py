@@ -135,10 +135,32 @@ class TransactionVolumeDelta:
         return inserted
 
     def mark_reconciled(self, symbol: str, *, through_ms: int, last_aggregate_id: int) -> None:
-        """Mark REST backfill complete through a timestamp and clear detected gaps."""
-        if through_ms <= 0 or last_aggregate_id < 0:
+        """Clear a detected gap only when stored aggregate IDs prove continuity.
+
+        The caller must first ingest every REST row in the recovery range. A
+        cursor by itself is not evidence that the missing trades were fetched.
+        """
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be uppercase alphanumeric")
+        if (
+            isinstance(through_ms, bool) or not isinstance(through_ms, int) or through_ms <= 0
+            or isinstance(last_aggregate_id, bool)
+            or not isinstance(last_aggregate_id, int) or last_aggregate_id < 0
+        ):
             raise ValueError("reconciliation cursor is invalid")
         with self._connect() as db:
+            bounds = db.execute(
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms)
+                   FROM agg_trade WHERE symbol=?""",
+                (symbol,),
+            ).fetchone()
+            first_id, max_id, row_count, max_trade_time = bounds
+            if first_id is None or max_id != last_aggregate_id:
+                raise ValueError("reconciliation does not cover the stored aggregate-ID range")
+            if row_count != last_aggregate_id - first_id + 1:
+                raise ValueError("reconciliation contains missing aggregate trade IDs")
+            if max_trade_time > through_ms:
+                raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
                     gap_detected,reconciled_through_ms) VALUES(?,?,?,0,?)
