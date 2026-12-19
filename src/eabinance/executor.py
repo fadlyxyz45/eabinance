@@ -335,13 +335,9 @@ def execute_candidate(
             stop_price=bracket["stop_loss"],
         )
     except Exception as exc:
-        cleanup_errors: list[str] = []
-        for protective in (sl_order, tp_order):
-            if protective and protective.get("algoId") is not None:
-                try:
-                    client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
-                except BinanceAPIError as cancel_exc:
-                    cleanup_errors.append(type(cancel_exc).__name__)
+        # Keep any accepted STOP_MARKET active until the exchange confirms that
+        # the position is flat. Canceling protection before a failed close would
+        # leave the filled position unnecessarily exposed.
         try:
             _emergency_close(client, symbol)
         except Exception as close_exc:
@@ -350,11 +346,20 @@ def execute_candidate(
             else:
                 close_detail = f"cause_type={type(close_exc).__name__}"
             raise ExecutionError(
-                f"{symbol} post-fill protection failed and emergency close also failed; "
-                f"protective-order cleanup errors={cleanup_errors}; "
+                f"{symbol} post-fill protection failed and emergency close was not "
+                "confirmed; accepted protective orders were retained where possible. "
                 f"emergency_close_failure={close_detail}. "
-                "Position may remain unprotected; immediate manual intervention required."
+                "Immediate manual intervention required."
             ) from close_exc
+
+        cleanup_errors: list[str] = []
+        for protective in (sl_order, tp_order):
+            if protective and protective.get("algoId") is not None:
+                try:
+                    client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
+                except Exception as cancel_exc:
+                    cleanup_errors.append(type(cancel_exc).__name__)
+
         # Preserve sanitized Binance API diagnostics so a Demo rejection can be
         # fixed from evidence. BinanceAPIError exposes only HTTP status, code and
         # the documented message; never include request parameters or response body.
@@ -363,7 +368,8 @@ def execute_candidate(
         else:
             cause_detail = f"cause_type={type(exc).__name__}"
         raise ExecutionError(
-            f"{symbol} post-fill protection failed; emergency close was submitted. "
+            f"{symbol} post-fill protection failed; emergency close was submitted "
+            "and exchange-confirmed flat. "
             f"protective-order cleanup errors={cleanup_errors}; "
             f"protection_failure={cause_detail}"
         ) from exc
