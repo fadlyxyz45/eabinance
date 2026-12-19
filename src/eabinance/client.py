@@ -19,6 +19,17 @@ import requests
 from eabinance.config import Settings
 
 
+def api_bool(value: Any) -> bool:
+    """Normalize Binance boolean fields returned as JSON booleans or strings."""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value == 1
+    return False
+
+
 class BinanceAPIError(RuntimeError):
     """Raised when Binance returns an unsuccessful or invalid API response."""
 
