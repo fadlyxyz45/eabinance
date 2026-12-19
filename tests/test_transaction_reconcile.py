@@ -114,9 +114,10 @@ def test_empty_store_bootstrap_rejects_non_contiguous_ids(tmp_path):
             client, store, bootstrap_lookback_ms=4_000_000
         ).reconcile("BTCUSDT", through_ms=15_000_000)
 
-    bounds = store.reconciliation_bounds("BTCUSDT")
-    assert bounds["reconciled_through_ms"] == 0
-    assert store.aggregate("BTCUSDT", "5m", now_ms=15_002_000)[0]["status"] == "INVALID"
+    # The first page is validated atomically before ingestion. A discontinuous
+    # page must leave the initially empty store untouched and uncertified.
+    assert store.reconciliation_bounds("BTCUSDT") is None
+    assert store.aggregate("BTCUSDT", "5m", now_ms=15_002_000) == []
 
 
 def test_empty_store_bootstrap_rejects_stale_history(tmp_path):
