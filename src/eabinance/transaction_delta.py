@@ -203,7 +203,7 @@ class TransactionVolumeDelta:
         """Return stored ID bounds and reconciliation progress for one symbol."""
         with self._connect() as db:
             bounds = db.execute(
-                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*)
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms)
                    FROM agg_trade WHERE symbol=?""", (symbol,)
             ).fetchone()
             progress = db.execute(
@@ -213,13 +213,14 @@ class TransactionVolumeDelta:
             gaps = db.execute(
                 "SELECT COUNT(*) FROM unresolved_gap WHERE symbol=?", (symbol,)
             ).fetchone()[0]
-        first_id, last_id, count = bounds
+        first_id, last_id, count, last_trade_time_ms = bounds
         if first_id is None:
             return None
         return {
             "first_id": int(first_id),
             "last_id": int(last_id),
             "count": int(count),
+            "last_trade_time_ms": int(last_trade_time_ms),
             "reconciled_through_ms": int(progress[0]) if progress else 0,
             "unresolved_gaps": int(gaps),
         }
