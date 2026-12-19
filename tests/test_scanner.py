@@ -16,18 +16,24 @@ def test_eligible_symbols_filters_to_active_usdt_perpetuals():
     assert eligible_usdm_symbols(info) == ["BTCUSDT"]
 
 
-def make_rows(open_price="100", close_price="101", taker_buy="60"):
+def make_rows(interval="5m", open_price="100", close_price="101", taker_buy="60"):
+    step = 300_000 if interval == "5m" else 900_000
     completed = [
-        [0, open_price, "102", "99", close_price, "100", 0, "0", 10, taker_buy, "0", "0"]
-        for _ in range(12)
+        [1_000_000 + i * step, open_price, "102", "99", close_price, "100",
+         1_000_000 + (i + 1) * step - 1, "0", 10, taker_buy, "0", "0"]
+        for i in range(12)
     ]
-    return completed + [[0, "100", "102", "99", "101", "100", 0, "0", 10, "60", "0", "0"]]
+    return completed + [[1_000_000 + 12 * step, "100", "102", "99", "101", "100",
+                         1_000_000 + 13 * step - 1, "0", 10, "60", "0", "0"]]
 
 
 class FakeClient:
     def __init__(self, positions=None):
         self.positions = positions or []
         self.calls = []
+
+    def server_time(self):
+        return {"serverTime": 11_900_000}
 
     def exchange_info(self):
         return {
@@ -42,7 +48,7 @@ class FakeClient:
 
     def klines(self, symbol, interval, limit):
         self.calls.append((symbol, interval, limit))
-        return make_rows()
+        return make_rows(interval)
 
 
 def test_scanner_scans_all_pairs_ranks_candidates_and_respects_three_slots():
@@ -86,3 +92,38 @@ def test_scanner_skips_symbol_with_zero_volume_candles_and_continues():
     assert result["symbols_scanned"] == 4
     assert result["invalid_candle_symbols"] == ["BTCUSDT"]
     assert result["signals_found"] == 3
+
+def test_scanner_rejects_stale_candles_without_marking_scan_incomplete():
+    client = FakeClient()
+    original_klines = client.klines
+
+    def stale_klines(symbol, interval, limit):
+        rows = original_klines(symbol, interval, limit)
+        rows[-2][6] = 1
+        return rows
+
+    client.klines = stale_klines
+    result = scan_market(client)
+
+    assert result["scan_complete"] is True
+    assert result["signals_found"] == 0
+    assert result["stale_candle_symbols"] == [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"
+    ]
+
+
+def test_scanner_rejects_future_dated_candles():
+    client = FakeClient()
+    original_klines = client.klines
+
+    def future_klines(symbol, interval, limit):
+        rows = original_klines(symbol, interval, limit)
+        rows[-2][6] = 11_900_001
+        return rows
+
+    client.klines = future_klines
+    result = scan_market(client)
+
+    assert result["signals_found"] == 0
+    assert len(result["stale_candle_symbols"]) == 4
+
