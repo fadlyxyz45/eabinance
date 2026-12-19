@@ -136,9 +136,9 @@ def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
         def aggregate(self, symbol, interval, *, now_ms):
             width = 300_000 if interval == "5m" else 900_000
             bars = []
-            cvd = Decimal("0")
+            cvd = Decimal(0)
             for index in range(12):
-                cvd += Decimal("20")
+                cvd += Decimal(20)
                 bars.append({
                     "status": "VALID",
                     "open_time_ms": 1_000_000 + index * width,
