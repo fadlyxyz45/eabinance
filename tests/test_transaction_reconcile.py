@@ -41,7 +41,7 @@ def test_reconciler_backfills_gap_and_marks_only_contiguous_data(tmp_path):
     assert result["inserted"] == 1
     assert result["pages"] == 2
     assert store.reconciliation_bounds("BTCUSDT")["unresolved_gaps"] == 0
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "VALID"
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["reason"] == "partial_coverage"
 
 
 def test_existing_store_reconciliation_stops_at_fixed_cutoff(tmp_path):
