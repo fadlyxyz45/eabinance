@@ -138,3 +138,42 @@ def test_demo_test_does_not_run_manager_or_exceed_cap_when_no_candidates(monkeyp
     assert result["status"] == "NO_SIGNAL"
     assert result["order_submitted"] is False
     assert result["open_position_count"] == 0
+
+
+
+def test_demo_test_honors_one_order_limit(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient()
+    candidates = [
+        {"symbol": "AAAUSDT", "direction": "LONG"},
+        {"symbol": "BBBUSDT", "direction": "SHORT"},
+    ]
+    monkeypatch.setattr(
+        demo_test,
+        "scan_market",
+        lambda _client: {"symbols_scanned": 744, "selected_candidates": candidates},
+    )
+    selected_symbols = []
+
+    def execute(_client, selected):
+        selected_symbols.extend(item["symbol"] for item in selected)
+        return []
+
+    monkeypatch.setattr(demo_test, "execute_candidates", execute)
+    result = run_demo_test(client, max_orders=1)
+
+    assert selected_symbols == ["AAAUSDT"]
+    assert result["max_orders_requested"] == 1
+    assert result["order_submitted"] is False
+
+
+def test_demo_test_rejects_invalid_order_limit():
+    client = FakeDemoTestClient()
+    for invalid in (0, 4, True, "1"):
+        try:
+            run_demo_test(client, max_orders=invalid)
+        except ValueError as exc:
+            assert "max_orders" in str(exc)
+        else:
+            raise AssertionError(f"invalid max_orders value accepted: {invalid!r}")
