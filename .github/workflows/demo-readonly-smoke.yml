@@ -2,7 +2,7 @@ name: Binance Demo Read-only Smoke
 
 on:
   push:
-    branches: ["feat/**"]
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
