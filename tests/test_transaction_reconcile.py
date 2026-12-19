@@ -299,7 +299,7 @@ def test_websocket_trade_arriving_during_rest_reconciliation_blocks_stale_certif
         trade(10, 100_000), trade(11, 150_000), trade(12, 200_000),
     ])
 
-    with pytest.raises(ReconciliationError, match="advanced beyond REST-confirmed"):
+    with pytest.raises(ReconciliationError, match="does not prove a contiguous stored ID range"):
         AggregateTradeReconciler(client, store, page_limit=2).reconcile(
             "BTCUSDT", through_ms=300_000
         )
