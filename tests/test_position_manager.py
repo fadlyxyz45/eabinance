@@ -519,3 +519,15 @@ def test_unverified_old_stop_cancellation_keeps_both_stops_for_reconciliation(tm
 
     assert store.get("BTCUSDT")["stop_algo_id"] == 11
     assert {order["algoId"] for order in client.orders if order["orderType"] == "STOP_MARKET"} == {10, 11}
+
+def test_sqlite_store_uses_wal_full_sync_and_bounded_busy_timeout(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+
+    db = store._connect()
+    try:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 2
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    finally:
+        db.close()
+
