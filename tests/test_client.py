@@ -419,3 +419,37 @@ def test_protective_algo_order_includes_client_algo_id():
     )
     _, data, _, _ = session.post_calls[0]
     assert data["clientAlgoId"] == "sl-test-123"
+
+def test_idempotent_get_honors_retry_after_before_retrying(monkeypatch):
+    responses = [
+        FakeResponse({"code": -1003, "msg": "too many requests"}, status_code=429),
+        FakeResponse({"serverTime": 456}),
+    ]
+    responses[0].headers = {"Retry-After": "1"}
+
+    class SequenceSession(FakeSession):
+        def get(self, url, params=None, timeout=None, allow_redirects=True):
+            self.calls.append((url, params, timeout, allow_redirects))
+            return responses.pop(0)
+
+    delays = []
+    monkeypatch.setattr("eabinance.client.time.sleep", delays.append)
+    session = SequenceSession()
+    client = make_client(session)
+
+    assert client.server_time() == {"serverTime": 456}
+    assert len(session.calls) == 2
+    assert delays == [1.0]
+
+
+def test_market_post_is_never_retried_after_server_error():
+    session = FakeSession(FakeResponse({"code": -1001, "msg": "internal error"}, status_code=503))
+    client = make_client(session)
+
+    with pytest.raises(BinanceAPIError, match="HTTP 503"):
+        client.place_market_order(
+            symbol="BTCUSDT", side="BUY", quantity="0.01", client_order_id="one-shot-entry"
+        )
+
+    assert len(session.post_calls) == 1
+
