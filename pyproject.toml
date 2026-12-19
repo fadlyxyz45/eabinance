@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Guarded Binance USD-M Futures Demo trading bot"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["python-dotenv>=1.0,<2", "requests>=2.32,<3"]
+dependencies = ["python-dotenv>=1.0,<2", "requests>=2.32,<3", "websocket-client>=1.8,<2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.6,<1"]
