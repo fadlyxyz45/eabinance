@@ -431,7 +431,7 @@ def test_post_fill_margin_above_target_is_partially_reduced():
         def __init__(self):
             super().__init__()
             self.position_quantity = Decimal("0.600")
-            self.position_margin = Decimal("60")
+            self.position_margin = Decimal(60)
 
         def position_risk(self):
             return [{
@@ -451,7 +451,7 @@ def test_post_fill_margin_above_target_is_partially_reduced():
     result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
 
     assert result["margin_reduced"] == "true"
-    assert Decimal(result["actual_margin_usdt"]) <= Decimal("50")
+    assert Decimal(result["actual_margin_usdt"]) <= Decimal(50)
     assert Decimal(result["post_fill_position_quantity"]) < Decimal("0.600")
     assert len(client.closed) == 1
     assert client.closed[0]["side"] == "SELL"
