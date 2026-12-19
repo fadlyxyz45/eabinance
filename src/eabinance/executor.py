@@ -11,6 +11,8 @@ from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.sizing import calculate_order_size
 
+TARGET_LEVERAGE = 3
+
 
 class ExecutionError(RuntimeError):
     """An entry or its required protective orders could not be completed safely."""
@@ -110,18 +112,15 @@ def execute_candidate(
     info = _symbol_info(exchange_info, symbol)
     step, min_qty, max_qty, tick, min_notional = _filters(info)
 
-    symbol_configs = client.symbol_config(symbol)
-    symbol_config = next(
-        (row for row in symbol_configs if row.get("symbol") == symbol), None
-    )
-    if not symbol_config or symbol_config.get("leverage") is None:
-        raise ExecutionError(f"Cannot read configured leverage for {symbol}.")
+    # Set the requested leverage for this symbol before sizing or submitting entry.
+    # The symbol is confirmed flat above, so this cannot alter an existing position.
+    leverage_response = client.set_leverage(symbol=symbol, leverage=TARGET_LEVERAGE)
     try:
-        leverage = Decimal(str(symbol_config["leverage"]))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.") from None
-    if not leverage.is_finite() or leverage <= 0:
-        raise ExecutionError(f"Binance returned invalid configured leverage for {symbol}.")
+        leverage = Decimal(str(leverage_response["leverage"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"Binance did not confirm {TARGET_LEVERAGE}x leverage for {symbol}.") from None
+    if not leverage.is_finite() or leverage != Decimal(TARGET_LEVERAGE):
+        raise ExecutionError(f"Binance did not confirm {TARGET_LEVERAGE}x leverage for {symbol}.")
     market_price = Decimal(str(client.ticker_price(symbol)["price"]))
     sizing = calculate_order_size(
         reference_price=market_price,
@@ -288,6 +287,7 @@ def execute_candidate(
         "executed_quantity": str(executed_quantity),
         "average_fill_price": str(fill_price),
         "current_leverage": str(leverage),
+        "target_leverage": TARGET_LEVERAGE,
         "margin_target_usdt": str(sizing["margin"]),
         "estimated_notional_usdt": str(sizing["estimated_notional"]),
         "stop_loss": str(bracket["stop_loss"]),
