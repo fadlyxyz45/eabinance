@@ -372,8 +372,11 @@ def main() -> int:
             )
             stream_symbols = eligible_usdm_symbols(client.exchange_info())
             market_stream = AggregateTradeStream(stream_symbols, transaction_store)
-            market_stream.start()
             try:
+                # Bootstrap/reconcile REST history before starting the live
+                # WebSocket writer. Otherwise newer stream rows can race the
+                # bootstrap cursor and make a valid REST snapshot appear
+                # discontinuous in the shared SQLite store.
                 reconciler = AggregateTradeReconciler(client, transaction_store)
                 through_ms = int(client.server_time()["serverTime"])
                 reconciliation_batch = transaction_store.next_reconciliation_batch(
@@ -395,7 +398,9 @@ def main() -> int:
                         reconciliation_failed.append({
                             "symbol": reconcile_symbol,
                             "reason": type(exc).__name__,
+                            "detail": str(exc)[:200],
                         })
+                market_stream.start()
                 result = run_demo_test(
                     client, max_orders=max_orders, transaction_delta=transaction_store
                 )
