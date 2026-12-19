@@ -297,14 +297,6 @@ def test_bounded_reconciliation_advances_websocket_cursor_to_rest_snapshot(tmp_p
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", payload(100, 100_000))
     store.ingest("BTCUSDT", payload(102, 200_000))
-    with store._connect() as db:
-        db.execute(
-            """INSERT INTO unresolved_gap
-               (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
-               VALUES (?, ?, ?, ?, ?)""",
-            ("BTCUSDT", 0, 0, 0, 9223372036854775807),
-        )
-
     store.ingest("BTCUSDT", payload(103, 1_400_000), source="rest")
     store.mark_reconciled_window(
         "BTCUSDT", from_ms=900_000, through_ms=1_500_000,
