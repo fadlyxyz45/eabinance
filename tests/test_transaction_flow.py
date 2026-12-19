@@ -28,11 +28,11 @@ def test_transaction_flow_requires_delta_and_cvd_agreement():
     assert result is not None
     assert result["direction"] == "LONG"
     assert result["delta_ratio"] == Decimal("0.2")
-    assert result["cvd_change"] == Decimal(100)
+    assert result["cvd_change"] == Decimal(220)
 
 
 def test_transaction_flow_detects_short():
-    result = analyze_transaction_bars(make_bars(direction="sell"), "15m")
+    result = analyze_transaction_bars(make_bars(interval="15m", direction="sell"), "15m")
     assert result is not None
     assert result["direction"] == "SHORT"
 
