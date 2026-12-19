@@ -227,6 +227,37 @@ def test_protection_failure_preserves_safe_binance_api_diagnostic():
     assert "emergency close was submitted" in message
     assert len(client.closed) == 1
 
+def test_uncertain_emergency_close_is_reconciled_without_retry():
+    class CloseResponseLostClient(FakeClient):
+        def close_market_position(self, **kwargs):
+            self.closed.append(kwargs)
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+    client = CloseResponseLostClient(fail_tp=True)
+    with pytest.raises(ExecutionError, match="emergency close was submitted and exchange-confirmed flat"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 22}]
+
+
+def test_uncertain_emergency_close_keeps_stop_when_exchange_still_reports_position():
+    class CloseResponseLostAndStillOpenClient(FakeClient):
+        def position_risk(self):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0.5"}]
+
+        def close_market_position(self, **kwargs):
+            self.closed.append(kwargs)
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+    client = CloseResponseLostAndStillOpenClient(fail_tp=True)
+    with pytest.raises(ExecutionError, match="emergency close was not confirmed"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.canceled == []
+
+
 def test_emergency_close_requires_exchange_confirmation_that_position_is_flat():
     class CloseNotEffectiveClient(FakeClient):
         def position_risk(self):
