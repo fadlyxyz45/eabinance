@@ -48,3 +48,34 @@ def test_reconciler_refuses_non_contiguous_rest_response(tmp_path):
         AggregateTradeReconciler(client, store).reconcile("BTCUSDT", through_ms=300_000)
 
     assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+
+
+
+def test_reconciler_does_not_advance_cursor_on_empty_rest_response(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", trade(30, 100_000))
+    before = store.reconciliation_bounds("BTCUSDT")
+    client = FakeAggTradeClient([])
+
+    result = AggregateTradeReconciler(client, store).reconcile(
+        "BTCUSDT", through_ms=300_000
+    )
+
+    assert result == {"reconciled": False, "inserted": 0, "pages": 1}
+    after = store.reconciliation_bounds("BTCUSDT")
+    assert after["reconciled_through_ms"] == before["reconciled_through_ms"]
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+
+
+def test_reconciler_does_not_certify_stale_rest_trade_data(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", trade(40, 100_000))
+    client = FakeAggTradeClient([trade(40, 100_000)])
+
+    result = AggregateTradeReconciler(client, store).reconcile(
+        "BTCUSDT", through_ms=500_000
+    )
+
+    assert result["reconciled"] is False
+    assert store.reconciliation_bounds("BTCUSDT")["reconciled_through_ms"] == 0
+    assert store.aggregate("BTCUSDT", "5m", now_ms=502_000)[0]["status"] == "INVALID"
