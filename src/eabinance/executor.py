@@ -213,13 +213,23 @@ def execute_candidate(
             client_order_id=client_order_id,
         )
     except BinanceAPIError:
-        # Never retry an uncertain MARKET submission; reconcile by its unique client ID.
+        # Never retry an uncertain MARKET submission. First reconcile by client ID;
+        # if that read is unavailable, inspect live exposure and safely close it.
         try:
             entry = client.query_order(symbol, client_order_id=client_order_id)
-        except BinanceAPIError:
+        except BinanceAPIError as query_exc:
+            try:
+                _emergency_close(client, symbol)
+            except (ExecutionError, BinanceAPIError, OSError, TypeError, ValueError) as close_exc:
+                raise ExecutionError(
+                    f"{symbol} MARKET submission outcome is unknown and emergency-close "
+                    "reconciliation was not confirmed; immediate manual exchange "
+                    "reconciliation is required."
+                ) from close_exc
             raise ExecutionError(
-                f"{symbol} MARKET submission outcome is unknown; manual reconciliation required."
-            ) from None
+                f"{symbol} MARKET submission outcome is unknown; exchange position "
+                "was reconciled and any live exposure was closed. Do not retry blindly."
+            ) from query_exc
 
     order_status = str(entry.get("status", "UNKNOWN")).upper()
     executed_quantity = _positive_response_decimal(entry.get("executedQty"))
