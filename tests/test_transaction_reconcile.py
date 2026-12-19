@@ -121,7 +121,7 @@ def test_empty_store_bootstraps_from_bounded_rest_history(tmp_path):
 
     assert result == {"reconciled": True, "inserted": 5, "pages": 3}
     assert client.calls[0][1] is None
-    assert client.calls[0][2:4] == (11_000_000, 15_000_000)
+    assert client.calls[0][2:4] == (10_800_000, 15_000_000)
     bounds = store.reconciliation_bounds("BTCUSDT")
     assert bounds["first_id"] == 100
     assert bounds["last_id"] == 104
@@ -199,9 +199,10 @@ def test_bootstrap_certifies_zero_trade_intervals_before_first_trade(tmp_path):
 
     assert result["reconciled"] is True
     bars = store.aggregate("BTCUSDT", "15m", now_ms=through_ms + 2_000)
-    assert len(bars) == 16
+    assert len(bars) == 15
     assert all(bar["status"] == "VALID" for bar in bars)
-    assert bars[0]["cvd_start_time_ms"] == 0
+    assert bars[0]["open_time_ms"] == 900_000
+    assert bars[0]["cvd_start_time_ms"] == 900_000
     assert bars[0]["taker_buy_base"] == "0"
     assert bars[-1]["taker_buy_base"] == "1"
 
@@ -221,32 +222,28 @@ def test_existing_legacy_store_bootstraps_recent_window_and_recovers_legacy_gap(
             ("BTCUSDT",),
         )
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
-    client = FakeAggTradeClient([
-        trade(100, 100_000), trade(101, 150_000), trade(102, 200_000),
-    ])
+    client = FakeAggTradeClient([trade(103, 1_400_000)])
 
     result = AggregateTradeReconciler(
         client, store, page_limit=2, bootstrap_lookback_ms=250_000
-    ).reconcile("BTCUSDT", through_ms=300_000)
+    ).reconcile("BTCUSDT", through_ms=1_500_000)
 
-    assert result == {"reconciled": True, "inserted": 1, "pages": 2}
+    assert result == {"reconciled": True, "inserted": 1, "pages": 1}
     bounds = store.reconciliation_bounds("BTCUSDT")
-    assert bounds["reconciled_from_ms"] == 50_000
-    assert bounds["reconciled_through_ms"] == 300_000
+    assert bounds["reconciled_from_ms"] == 900_000
+    assert bounds["reconciled_through_ms"] == 1_500_000
     assert bounds["unresolved_gaps"] == 1
     with store._connect() as db:
         legacy_gap = db.execute(
             "SELECT start_time_ms, end_time_ms FROM unresolved_gap WHERE symbol=?",
             ("BTCUSDT",),
         ).fetchone()
-    assert legacy_gap == (0, 49_999)
-    bars = store.aggregate("BTCUSDT", "5m", now_ms=302_000)
-    # The first 5m bucket straddles the certified-window boundary and still
-    # overlaps the retained legacy gap. It must remain invalid rather than
-    # treating partial-window coverage as proof for the whole candle.
-    assert len(bars) == 1
-    assert bars[0]["status"] == "INVALID"
-    assert bars[0]["reason"] == "gap_overlap"
+    assert legacy_gap == (0, 899_999)
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=1_502_000)
+    # The old gap remains recorded, but it ends before the aligned certified
+    # window and therefore cannot contaminate fully covered recent candles.
+    assert [bar["open_time_ms"] for bar in bars] == [900_000, 1_200_000]
+    assert all(bar["status"] == "VALID" for bar in bars)
 
 
 def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
@@ -259,15 +256,15 @@ def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
                VALUES (?, ?, ?, ?, ?)""",
             ("BTCUSDT", 101, 101, 10_000, 40_000),
         )
-    client = FakeAggTradeClient([trade(102, 250_000)])
+    client = FakeAggTradeClient([trade(102, 1_400_000)])
 
     result = AggregateTradeReconciler(
         client, store, page_limit=2, bootstrap_lookback_ms=250_000
-    ).reconcile("BTCUSDT", through_ms=300_000)
+    ).reconcile("BTCUSDT", through_ms=1_500_000)
 
     assert result["reconciled"] is True
     bounds = store.reconciliation_bounds("BTCUSDT")
-    assert bounds["reconciled_from_ms"] == 50_000
+    assert bounds["reconciled_from_ms"] == 900_000
     assert bounds["unresolved_gaps"] == 1
     with store._connect() as db:
         gap = db.execute(
