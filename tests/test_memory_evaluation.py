@@ -65,7 +65,7 @@ def test_memory_evaluation_purges_cross_boundary_labels_and_keeps_equal_times_to
         ("BTCUSDT", "LONG", 100, 110, "10", "100", "0.1", "0.1"),
         ("BTCUSDT", "LONG", 110, 121, "20", "100", "0.1", "0.1"),
         ("BTCUSDT", "LONG", 120, 130, "30", "100", "0.1", "0.1"),
-        ("BTCUSDT", "LONG", 120, 130, "40", "100", "0.1", "0.1"),
+        ("ETHUSDT", "LONG", 120, 130, "40", "100", "0.1", "0.1"),
         ("BTCUSDT", "LONG", 130, 140, "50", "100", "0.1", "0.1"),
         ("BTCUSDT", "LONG", 140, 150, "60", "100", "0.1", "0.1"),
     ]
@@ -92,9 +92,12 @@ def test_memory_evaluation_purges_cross_boundary_labels_and_keeps_equal_times_to
     assert result["purged_observations"] == 1
     assert result["train"]["average_gross_return_bps"] == pytest.approx(10)
     assert result["out_of_sample"]["average_gross_return_bps"] == pytest.approx(45)
-    group = result["per_symbol_direction"]["BTCUSDT:LONG"]
-    assert group["train"]["samples"] == 1
-    assert group["out_of_sample"]["samples"] == 4
+    btc_group = result["per_symbol_direction"]["BTCUSDT:LONG"]
+    eth_group = result["per_symbol_direction"]["ETHUSDT:LONG"]
+    assert btc_group["train"]["samples"] == 1
+    assert btc_group["out_of_sample"]["samples"] == 3
+    assert eth_group["train"]["samples"] == 0
+    assert eth_group["out_of_sample"]["samples"] == 1
 
 
 def test_memory_evaluation_rejects_invalid_cost_and_missing_database(tmp_path):
