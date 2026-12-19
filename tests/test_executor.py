@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from eabinance.client import BinanceAPIError
 from eabinance.executor import ExecutionError, execute_candidate
 
 
@@ -163,3 +164,25 @@ def test_entry_is_blocked_when_binance_does_not_confirm_three_x():
         execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
     assert client.leverage_updates == [{"symbol": "BTCUSDT", "leverage": 3}]
     assert client.posts == []
+
+def test_protection_failure_preserves_safe_binance_api_diagnostic():
+    class BinanceRejectingClient(FakeClient):
+        def place_algo_order(self, **kwargs):
+            self.posts.append((kwargs["order_type"], kwargs))
+            if kwargs["order_type"] == "STOP_MARKET":
+                raise BinanceAPIError(
+                    "Binance Demo returned HTTP 400; Binance code -4130; "
+                    "The closePosition order conflicts with an existing order."
+                )
+            return {"algoId": 23, "algoStatus": "NEW"}
+
+    client = BinanceRejectingClient()
+    with pytest.raises(ExecutionError) as exc:
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    message = str(exc.value)
+    assert "Binance code -4130" in message
+    assert "closePosition order conflicts" in message
+    assert "emergency close was submitted" in message
+    assert len(client.closed) == 1
+
