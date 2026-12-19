@@ -105,6 +105,30 @@ def test_empty_store_bootstraps_from_bounded_rest_history(tmp_path):
     assert bounds["reconciled_through_ms"] == 15_000_000
 
 
+def test_empty_store_bootstrap_stops_at_fixed_cutoff_during_from_id_pagination(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    rows = [
+        trade(300, 14_900_000),
+        trade(301, 14_950_000),
+        trade(302, 14_980_000),
+        trade(303, 14_999_000),
+        trade(304, 15_001_000),
+    ]
+    client = FakeAggTradeClient(rows)
+
+    result = AggregateTradeReconciler(
+        client, store, page_limit=2, bootstrap_lookback_ms=4_000_000
+    ).reconcile("BTCUSDT", through_ms=15_000_000)
+
+    assert result == {"reconciled": True, "inserted": 4, "pages": 3}
+    bounds = store.reconciliation_bounds("BTCUSDT")
+    assert bounds["first_id"] == 300
+    assert bounds["last_id"] == 303
+    assert bounds["count"] == 4
+    assert bounds["last_trade_time_ms"] == 14_999_000
+    assert bounds["reconciled_through_ms"] == 15_000_000
+
+
 def test_empty_store_bootstrap_rejects_non_contiguous_ids(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     client = FakeAggTradeClient([trade(100, 14_900_000), trade(102, 14_950_000)])

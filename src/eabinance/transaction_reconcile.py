@@ -39,10 +39,19 @@ class AggregateTradeReconciler:
         self.bootstrap_lookback_ms = bootstrap_lookback_ms
 
     @staticmethod
-    def _validate_page(rows: list[dict[str, Any]], expected_id: int | None,
-                       start_ms: int, through_ms: int) -> int:
-        """Validate REST row shape, time bounds, and sequential IDs."""
+    def _validate_page(
+        rows: list[dict[str, Any]], expected_id: int | None,
+        start_ms: int, through_ms: int,
+    ) -> tuple[int, int, bool]:
+        """Validate rows through the cutoff and stop at the first newer trade.
+
+        Binance's fromId pagination cannot be combined with the initial time
+        bounds. A later page can therefore contain trades newer than the fixed
+        reconciliation cutoff. Those rows must not invalidate an otherwise
+        contiguous snapshot, and must never be ingested into that snapshot.
+        """
         next_id = expected_id
+        accepted = 0
         for row in rows:
             if not isinstance(row, dict):
                 raise ReconciliationError("REST returned a malformed aggregate trade")
@@ -52,14 +61,17 @@ class AggregateTradeReconciler:
                 raise ReconciliationError("REST returned an invalid aggregate trade ID")
             if isinstance(trade_time, bool) or not isinstance(trade_time, int):
                 raise ReconciliationError("REST returned an invalid aggregate trade timestamp")
-            if trade_time < start_ms or trade_time > through_ms:
-                raise ReconciliationError("REST returned a trade outside the bootstrap time window")
+            if trade_time < start_ms:
+                raise ReconciliationError("REST returned a trade before the bootstrap window")
+            if trade_time > through_ms:
+                return next_id if next_id is not None else -1, accepted, True
             if next_id is not None and aggregate_id != next_id:
                 raise ReconciliationError(
                     f"REST aggregate trade sequence is discontinuous at {next_id}"
                 )
             next_id = aggregate_id + 1
-        return next_id if next_id is not None else -1
+            accepted += 1
+        return next_id if next_id is not None else -1, accepted, False
 
     def _bootstrap(self, symbol: str, *, through_ms: int) -> dict[str, int | bool]:
         """Seed an empty store from a bounded REST window, then verify continuity."""
@@ -83,12 +95,15 @@ class AggregateTradeReconciler:
             if not rows:
                 break
 
-            next_id = self._validate_page(rows, expected_id, start_ms, through_ms)
-            for row in rows:
+            next_id, accepted_count, cutoff_reached = self._validate_page(
+                rows, expected_id, start_ms, through_ms
+            )
+            for row in rows[:accepted_count]:
                 inserted += int(self.store.ingest(symbol, row, source="rest"))
-            expected_id = next_id
-            cursor = next_id
-            if len(rows) < self.page_limit:
+            if accepted_count:
+                expected_id = next_id
+                cursor = next_id
+            if cutoff_reached or len(rows) < self.page_limit:
                 break
         else:
             raise ReconciliationError("REST bootstrap exceeded its page safety limit")
