@@ -27,18 +27,14 @@ def _active_positions(positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _algo_order_type(order: dict[str, Any]) -> str:
-    """Map Binance Algo Service order names to their conditional-order semantics.
+    """Return the explicit conditional order type without widening its semantics.
 
-    The migrated USD-M Algo API reports STOP / TAKE_PROFIT in orderType for
-    conditional market orders, whereas the legacy order API used the *_MARKET
-    suffix. Keep both representations, but require closePosition=true below.
+    Binance documents closePosition (close-all) for STOP_MARKET and
+    TAKE_PROFIT_MARKET. STOP and TAKE_PROFIT are distinct conditional limit
+    order types and must not be treated as equivalent protective market orders.
     """
     raw_type = order.get("orderType") or order.get("type") or ""
-    normalized = str(raw_type).strip().upper()
-    return {
-        "STOP": "STOP_MARKET",
-        "TAKE_PROFIT": "TAKE_PROFIT_MARKET",
-    }.get(normalized, normalized)
+    return str(raw_type).strip().upper()
 
 
 def _algo_status(order: dict[str, Any]) -> str:

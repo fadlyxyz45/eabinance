@@ -380,13 +380,40 @@ def test_targeted_demo_test_rejects_existing_target_position_or_algo_before_exec
 
 
 
-def test_demo_test_accepts_current_binance_algo_service_market_order_names():
+def test_demo_test_accepts_explicit_close_all_market_algo_orders():
     from eabinance.demo_test import _validate_position_protection
 
     positions = [{"symbol": "DEXEUSDT", "positionAmt": "-12.5"}]
     algo_orders = [
         {
             "algoId": 501,
+            "algoType": "CONDITIONAL",
+            "orderType": "STOP_MARKET",
+            "symbol": "DEXEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "closePosition": True,
+        },
+        {
+            "algoId": 502,
+            "algoType": "CONDITIONAL",
+            "orderType": "TAKE_PROFIT_MARKET",
+            "symbol": "DEXEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "closePosition": True,
+        },
+    ]
+
+    _validate_position_protection(positions, algo_orders)
+
+
+def test_demo_test_does_not_treat_conditional_limit_orders_as_close_all_market_protection():
+    from eabinance.demo_test import _validate_position_protection
+
+    positions = [{"symbol": "DEXEUSDT", "positionAmt": "-12.5"}]
+    algo_orders = [
+        {
             "algoType": "CONDITIONAL",
             "orderType": "STOP",
             "symbol": "DEXEUSDT",
@@ -395,7 +422,6 @@ def test_demo_test_accepts_current_binance_algo_service_market_order_names():
             "closePosition": True,
         },
         {
-            "algoId": 502,
             "algoType": "CONDITIONAL",
             "orderType": "TAKE_PROFIT",
             "symbol": "DEXEUSDT",
@@ -405,7 +431,12 @@ def test_demo_test_accepts_current_binance_algo_service_market_order_names():
         },
     ]
 
-    _validate_position_protection(positions, algo_orders)
+    try:
+        _validate_position_protection(positions, algo_orders)
+    except ExecutionError as exc:
+        assert "unrecognized or incorrectly sided Algo Order" in str(exc)
+    else:
+        raise AssertionError("conditional limit types must not satisfy close-all market protection")
 
 
 def test_demo_test_rejects_algo_order_without_explicit_open_status():
