@@ -205,3 +205,46 @@ def test_rest_reconciliation_repairs_conflicting_stored_payload(tmp_path):
         ).fetchone()
     assert row == ("1",)
     assert store.reconciliation_bounds("BTCUSDT")["unresolved_gaps"] == 0
+
+
+def test_bounded_aggregation_returns_only_recent_bars_and_rebases_cvd(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    rows = [
+        payload(index + 1, 100_000 + index * 300_000)
+        for index in range(13)
+    ]
+    for row in rows:
+        store.ingest("BTCUSDT", row, source="rest")
+    store.mark_reconciled(
+        "BTCUSDT", through_ms=4_000_000, last_aggregate_id=13
+    )
+
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=4_002_000, max_bars=3)
+
+    assert len(bars) == 3
+    assert [bar["open_time_ms"] for bar in bars] == [3_000_000, 3_300_000, 3_600_000]
+    assert [bar["cvd_base"] for bar in bars] == ["1", "2", "3"]
+    assert all(bar["status"] == "VALID" for bar in bars)
+
+
+def test_partial_first_reconciliation_candle_is_not_certified(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(1, 1_100_000), source="rest")
+    store.mark_reconciled(
+        "BTCUSDT", through_ms=1_500_000, last_aggregate_id=1,
+        from_ms=1_000_000,
+    )
+
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=1_502_000)
+
+    assert [bar["open_time_ms"] for bar in bars] == [900_000, 1_200_000]
+    assert bars[0]["status"] == "INVALID"
+    assert bars[0]["reason"] == "partial_coverage"
+    assert bars[1]["status"] == "VALID"
+
+
+@pytest.mark.parametrize("max_bars", [0, -1, True, 1.5])
+def test_bounded_aggregation_rejects_invalid_window_size(tmp_path, max_bars):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    with pytest.raises(ValueError, match="max_bars"):
+        store.aggregate("BTCUSDT", "5m", now_ms=1_000_000, max_bars=max_bars)
