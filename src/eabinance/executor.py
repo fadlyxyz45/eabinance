@@ -559,17 +559,6 @@ def execute_candidate(
             "exchange position state was reconciled and the order must not be retried blindly."
         )
 
-    _audit_event(
-        audit, correlation_id=correlation_id, symbol=symbol,
-        event_type="ENTRY_FILL_CONFIRMED",
-        details={
-            "order_id": entry.get("orderId"),
-            "order_status": order_status,
-            "executed_quantity": str(executed_quantity),
-            "average_fill_price": str(fill_price),
-        },
-    )
-
     # Any positive fill must receive protective orders, even if Binance reports
     # PARTIALLY_FILLED or another terminal status after a partial execution.
     # Never leave an already-open quantity unprotected merely because the
@@ -602,6 +591,17 @@ def execute_candidate(
             f"{symbol} fill price is invalid or unavailable; any live position "
             "was reconciled and the order must not be retried blindly."
         )
+
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="ENTRY_FILL_CONFIRMED",
+        details={
+            "order_id": entry.get("orderId"),
+            "order_status": order_status,
+            "executed_quantity": str(executed_quantity),
+            "average_fill_price": str(fill_price),
+        },
+    )
 
     sl_order: dict[str, Any] | None = None
     tp_order: dict[str, Any] | None = None
