@@ -13,6 +13,9 @@ from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.flow import analyze_timeframe_flow, combine_order_flow
 from eabinance.order_audit import OrderAuditJournal
 from eabinance.sizing import calculate_order_size
+from eabinance.scanner import _transaction_bar_rejection_reason
+from eabinance.transaction_delta import TransactionVolumeDelta
+from eabinance.transaction_flow import analyze_transaction_bars
 
 TARGET_LEVERAGE = 3
 
@@ -80,6 +83,57 @@ def _validate_fresh_order_flow(
         "m15_delta_ratio": str(signal["m15_delta_ratio"]),
     }
 
+
+
+
+def _validate_fresh_transaction_flow(
+    client: BinanceDemoReadOnlyClient,
+    transaction_delta: TransactionVolumeDelta,
+    *,
+    symbol: str,
+    expected_direction: str,
+) -> dict[str, str]:
+    """Revalidate the same certified aggTrade source used to create the candidate."""
+    try:
+        server_time_ms = int(client.server_time()["serverTime"])
+        if server_time_ms <= 0:
+            raise ExecutionError(f"{symbol} Binance server time is invalid; refusing MARKET entry.")
+        analyses = {}
+        for interval in ("5m", "15m"):
+            bars = transaction_delta.aggregate(symbol, interval, now_ms=server_time_ms)
+            reason = _transaction_bar_rejection_reason(bars, interval, now_ms=server_time_ms)
+            if reason:
+                raise ExecutionError(
+                    f"{symbol} {interval} reconciled transaction bars rejected ({reason}); "
+                    "refusing MARKET entry."
+                )
+            analysis = analyze_transaction_bars(bars, interval)
+            if analysis is None:
+                raise ExecutionError(
+                    f"{symbol} {interval} transaction flow is inconsistent or incomplete; "
+                    "refusing MARKET entry."
+                )
+            analyses[interval] = analysis
+        signal = combine_order_flow(analyses["5m"], analyses["15m"])
+    except ExecutionError:
+        raise
+    except Exception as exc:
+        raise ExecutionError(
+            f"{symbol} reconciled M5/M15 transaction flow could not be validated; "
+            "refusing MARKET entry."
+        ) from exc
+    if signal is None or signal["direction"] != expected_direction:
+        raise ExecutionError(
+            f"{symbol} reconciled M5/M15 transaction flow no longer confirms "
+            f"{expected_direction}; refusing MARKET entry."
+        )
+    return {
+        "direction": str(signal["direction"]),
+        "score": str(signal["score"]),
+        "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+        "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+        "signal_source": "RECONCILED_AGGTRADES",
+    }
 
 def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
     for item in exchange_info.get("symbols", []):
@@ -461,6 +515,8 @@ def _cancel_and_verify_protective_order(
 def execute_candidate(
     client: BinanceDemoReadOnlyClient,
     candidate: dict[str, Any],
+    *,
+    transaction_delta: TransactionVolumeDelta | None = None,
 ) -> dict[str, Any]:
     """Execute one aligned flow candidate with fixed margin and post-fill brackets.
 
@@ -557,9 +613,19 @@ def execute_candidate(
     # Revalidate the original strategy on fresh exchange data at the
     # final entry boundary. A previously valid scan signal may have expired.
     try:
-        validated_flow = _validate_fresh_order_flow(
-            client, symbol=symbol, expected_direction=direction
-        )
+        if candidate.get("signal_source") == "RECONCILED_AGGTRADES":
+            if transaction_delta is None:
+                raise ExecutionError(
+                    f"{symbol} candidate requires its reconciled transaction store; "
+                    "refusing fallback to kline-derived flow."
+                )
+            validated_flow = _validate_fresh_transaction_flow(
+                client, transaction_delta, symbol=symbol, expected_direction=direction
+            )
+        else:
+            validated_flow = _validate_fresh_order_flow(
+                client, symbol=symbol, expected_direction=direction
+            )
     except ExecutionError as exc:
         _audit_event(
             audit, correlation_id=correlation_id, symbol=symbol,
@@ -871,7 +937,10 @@ def execute_candidate(
 
 
 def execute_candidates(
-    client: BinanceDemoReadOnlyClient, candidates: list[dict[str, Any]]
+    client: BinanceDemoReadOnlyClient,
+    candidates: list[dict[str, Any]],
+    *,
+    transaction_delta: TransactionVolumeDelta | None = None,
 ) -> list[dict[str, Any]]:
     """Fill available slots sequentially, rechecking the account before every entry."""
     if not isinstance(candidates, list):
@@ -897,5 +966,5 @@ def execute_candidates(
             raise ExecutionError("Account response is missing positions during candidate allocation.")
         if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
             break
-        results.append(execute_candidate(client, candidate))
+        results.append(execute_candidate(client, candidate, transaction_delta=transaction_delta))
     return results
