@@ -8,6 +8,7 @@ from typing import Any
 from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, count_open_positions
 from eabinance.client import BinanceDemoReadOnlyClient
 from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
+from eabinance.market_memory import MarketBehaviorMemory
 
 KLINE_LIMIT = 13  # 12 completed candles plus the currently forming candle.
 
@@ -35,6 +36,7 @@ def scan_market(
     client: BinanceDemoReadOnlyClient,
     *,
     min_delta_ratio: Decimal | str | float = Decimal("0.05"),
+    memory: MarketBehaviorMemory | None = None,
 ) -> dict[str, Any]:
     """Scan every eligible symbol and rank aligned M5/M15 taker-flow candidates.
 
@@ -53,6 +55,7 @@ def scan_market(
     candidates: list[dict[str, Any]] = []
     rejected = 0
     invalid_candle_symbols: list[str] = []
+    market_memory_errors: list[str] = []
     for symbol in symbols:
         m5_rows = client.klines(symbol, "5m", KLINE_LIMIT)
         m15_rows = client.klines(symbol, "15m", KLINE_LIMIT)
@@ -73,15 +76,30 @@ def scan_market(
         if signal is None:
             rejected += 1
             continue
-        candidates.append(
-            {
-                "symbol": symbol,
-                "direction": signal["direction"],
-                "score": str(signal["score"]),
-                "m5_delta_ratio": str(signal["m5_delta_ratio"]),
-                "m15_delta_ratio": str(signal["m15_delta_ratio"]),
-            }
-        )
+        candidate = {
+            "symbol": symbol,
+            "direction": signal["direction"],
+            "score": str(signal["score"]),
+            "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+            "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+        }
+        if memory is not None:
+            # Binance kline index 0 is open time and index 4 is close price.
+            # Use the last completed M5 candle, never the forming candle.
+            try:
+                candidate["market_memory"] = memory.observe(
+                    symbol=symbol,
+                    observed_at_ms=int(m5_rows[-2][0]),
+                    direction=str(signal["direction"]),
+                    reference_price=str(m5_rows[-2][4]),
+                    m5_delta_ratio=str(signal["m5_delta_ratio"]),
+                    m15_delta_ratio=str(signal["m15_delta_ratio"]),
+                )
+            except (OSError, ValueError, TypeError):
+                # Memory is advisory; a memory-store outage must not turn a
+                # valid market scan into a false execution veto or approval.
+                market_memory_errors.append(symbol)
+        candidates.append(candidate)
 
     candidates.sort(key=lambda item: Decimal(item["score"]), reverse=True)
     return {
@@ -91,6 +109,7 @@ def scan_market(
         "signals_found": len(candidates),
         "signals_rejected_or_unaligned": rejected,
         "invalid_candle_symbols": invalid_candle_symbols,
+        "market_memory_errors": market_memory_errors,
         "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "available_slots": slots,
