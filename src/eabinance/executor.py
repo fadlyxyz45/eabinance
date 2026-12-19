@@ -142,7 +142,10 @@ def _submit_protective_order(
             trigger_price=trigger_price, client_algo_id=client_algo_id,
         )
     except BinanceAPIError as submit_error:
-        # A transport failure or malformed response may hide an accepted order.
+        # A documented HTTP 4xx response is a definitive rejection; preserve its
+        # diagnostic. Transport errors and server-side failures are ambiguous.
+        if re.search(r"HTTP 4\\d{2}", str(submit_error)):
+            raise
         # Never repeat the POST: query the exact clientAlgoId instead.
         try:
             response = client.query_algo_order(
@@ -465,11 +468,15 @@ def execute_candidate(
             cause_detail = str(exc)
         else:
             cause_detail = f"cause_type={type(exc).__name__}"
+        cleanup_detail = (
+            f"protective-order cleanup errors={cleanup_errors}; "
+            "manual exchange reconciliation is required. "
+            if cleanup_errors else "protective-order cleanup verified. "
+        )
         raise ExecutionError(
             f"{symbol} post-fill protection failed; emergency close was submitted "
             "and exchange-confirmed flat. "
-            f"protective-order cleanup errors={cleanup_errors}; "
-            f"protection_failure={cause_detail}"
+            f"{cleanup_detail}protection_failure={cause_detail}"
         ) from exc
 
     return {
