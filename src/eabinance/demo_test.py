@@ -171,6 +171,7 @@ def run_demo_test(
         raise ExecutionError("No free position slots remain; no MARKET order will be submitted.")
 
     symbols_scanned: int | None = None
+    scan_diagnostics: dict[str, Any] | None = None
     if symbol is not None:
         occupied_symbols = {
             str(row.get("symbol")) for row in _active_positions(positions)
@@ -200,6 +201,13 @@ def run_demo_test(
         if not isinstance(candidates, list):
             raise ExecutionError("Market scan did not return a valid selected candidate list.")
         symbols_scanned = report.get("symbols_scanned")
+        scan_diagnostics = {
+            "signals_found": report.get("signals_found", 0),
+            "signals_rejected_or_unaligned": report.get("signals_rejected_or_unaligned", 0),
+            "transaction_data_rejected_count": len(report.get("transaction_data_rejected", [])),
+            "transaction_data_rejected_sample": report.get("transaction_data_rejected", [])[:20],
+            "signal_source": report.get("signal_source"),
+        }
     occupied_symbols = {
         str(row.get("symbol")) for row in _active_positions(positions)
     }
@@ -237,6 +245,7 @@ def run_demo_test(
             "max_open_positions": MAX_OPEN_POSITIONS,
             "remaining_position_slots": available_slots,
             "max_orders_requested": max_orders,
+            "scan_diagnostics": scan_diagnostics,
         }
 
     print(
@@ -327,6 +336,7 @@ def run_demo_test(
         "verified_open_positions": verified,
         "open_position_count": len(active_positions),
         "remaining_position_slots": max(0, MAX_OPEN_POSITIONS - len(active_positions)),
+        "scan_diagnostics": scan_diagnostics,
     }
 
 
@@ -366,14 +376,39 @@ def main() -> int:
             try:
                 reconciler = AggregateTradeReconciler(client, transaction_store)
                 through_ms = int(client.server_time()["serverTime"])
-                for reconcile_symbol in stream_symbols[:100]:
+                reconciliation_batch = transaction_store.next_reconciliation_batch(
+                    stream_symbols, batch_size=100
+                )
+                reconciliation_succeeded = 0
+                reconciliation_failed: list[dict[str, str]] = []
+                for reconcile_symbol in reconciliation_batch:
                     try:
-                        reconciler.reconcile(reconcile_symbol, through_ms=through_ms)
-                    except (BinanceAPIError, ReconciliationError, ValueError, TypeError, OSError):
-                        continue
+                        outcome = reconciler.reconcile(reconcile_symbol, through_ms=through_ms)
+                        if outcome.get("reconciled") is True:
+                            reconciliation_succeeded += 1
+                        else:
+                            reconciliation_failed.append({
+                                "symbol": reconcile_symbol,
+                                "reason": "not_certified",
+                            })
+                    except (BinanceAPIError, ReconciliationError, ValueError, TypeError, OSError) as exc:
+                        reconciliation_failed.append({
+                            "symbol": reconcile_symbol,
+                            "reason": type(exc).__name__,
+                        })
                 result = run_demo_test(
                     client, max_orders=max_orders, transaction_delta=transaction_store
                 )
+                result["reconciliation"] = {
+                    "eligible_symbols": len(stream_symbols),
+                    "batch_size": len(reconciliation_batch),
+                    "batch_symbols": reconciliation_batch,
+                    "reconciled": reconciliation_succeeded,
+                    "not_reconciled": len(reconciliation_failed),
+                    "failures": reconciliation_failed[:20],
+                    "all_symbols_reconciled_this_run": len(reconciliation_batch) == len(stream_symbols)
+                    and not reconciliation_failed,
+                }
                 result["aggregate_trade_stream"] = market_stream.status()
                 print(json.dumps(result, indent=2), flush=True)
                 return 0
