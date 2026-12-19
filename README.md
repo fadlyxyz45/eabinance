@@ -76,13 +76,21 @@ Run the account preflight:
 eabinance-preflight
 ~~~
 
-Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits one highest-ranked MARKET order by default using the normal 50 USDT margin sizing, then verifies the resulting live position and its protective Algo Orders. It also runs the runtime position manager once. Only after the single-order test has passed and been verified should you explicitly set `DEMO_MAX_ORDERS=3` to request up to three orders. This command is intentionally separate from the continuous runner:
+Run the one-shot Demo integration test with explicit execution opt-in. By default it scans the market and submits at most one highest-ranked eligible MARKET order. Existing positions are permitted only when every position has correctly sided close-all STOP_MARKET and TAKE_PROFIT_MARKET Algo Orders; unassociated or malformed conditional orders block execution. Existing positions and their protections are not modified.
+
+For a deterministic symbol/direction test, set both `DEMO_TEST_SYMBOL` and `DEMO_TEST_DIRECTION`. The executor still revalidates fresh completed M5/M15 Order Flow immediately before submission, and skips the MARKET order if the requested direction is no longer confirmed. Use `SHORT` for a SELL entry:
+
+~~~bash
+DEMO_ORDER_EXECUTION_ENABLED=true DEMO_TEST_SYMBOL=BTCUSDT DEMO_TEST_DIRECTION=SHORT DEMO_MAX_ORDERS=1 eabinance-demo-test
+~~~
+
+For automatic market selection instead:
 
 ~~~bash
 DEMO_ORDER_EXECUTION_ENABLED=true DEMO_MAX_ORDERS=1 eabinance-demo-test
 ~~~
 
-Run it from Termux with your local Demo API credentials. It sends a real simulated Demo order and leaves the resulting position open with SL/TP protection; it does not close the test position automatically. Do not run it if you have existing positions or open orders.
+Run it from Termux with local Binance Demo credentials only. A successful test leaves the new simulated Demo position open with SL/TP protection; it does not close the test position automatically. The position manager is scoped to positions opened by that test. Never run with production credentials.
 
 Run the continuous scanner/manager. It stays read-only unless DEMO_ORDER_EXECUTION_ENABLED=true:
 
