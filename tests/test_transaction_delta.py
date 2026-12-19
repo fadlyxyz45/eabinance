@@ -1,0 +1,61 @@
+from decimal import Decimal
+
+import pytest
+
+from eabinance.transaction_delta import InvalidTrade, TransactionVolumeDelta
+
+
+def payload(a, timestamp, *, quantity="1", maker=False):
+    return {"a": a, "p": "100", "q": quantity, "T": timestamp, "m": maker}
+
+
+def test_aggtrade_classifies_taker_side_and_deduplicates(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    assert store.ingest("BTCUSDT", payload(1, 100_000, quantity="2", maker=False))
+    assert not store.ingest("BTCUSDT", payload(1, 100_000, quantity="2", maker=False))
+    assert store.ingest("BTCUSDT", payload(2, 200_000, quantity="0.5", maker=True))
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=302_000)
+    assert bars[0]["status"] == "INVALID"
+    assert Decimal(bars[0]["taker_buy_base"]) == Decimal("2")
+    assert Decimal(bars[0]["taker_sell_base"]) == Decimal("0.5")
+    assert Decimal(bars[0]["delta_base"]) == Decimal("1.5")
+
+
+def test_reconciled_closed_bars_become_valid_and_cvd_is_cumulative(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(10, 100_000, quantity="2"))
+    store.ingest("BTCUSDT", payload(11, 400_000, quantity="1", maker=True))
+    store.mark_reconciled("BTCUSDT", through_ms=600_000, last_aggregate_id=11)
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=602_000)
+    assert [bar["status"] for bar in bars] == ["VALID", "VALID"]
+    assert [Decimal(bar["cvd_base"]) for bar in bars] == [Decimal("2"), Decimal("1")]
+
+
+def test_aggregate_id_gap_invalidates_until_rest_reconciliation(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(20, 100_000))
+    store.ingest("BTCUSDT", payload(22, 200_000))
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+    inserted = store.ingest_rest_rows(
+        "BTCUSDT", [payload(21, 150_000)], through_ms=300_000, last_aggregate_id=22
+    )
+    assert inserted == 1
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "VALID"
+
+
+@pytest.mark.parametrize("bad", [
+    {"a": True, "p": "1", "q": "1", "T": 100, "m": False},
+    {"a": 1, "p": "NaN", "q": "1", "T": 100, "m": False},
+    {"a": 1, "p": "1", "q": "0", "T": 100, "m": False},
+    {"a": 1, "p": "1", "q": "1", "T": 100, "m": "false"},
+])
+def test_invalid_trade_payload_rejected(tmp_path, bad):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    with pytest.raises(InvalidTrade):
+        store.ingest("BTCUSDT", bad)
+
+
+def test_only_supported_intervals_are_accepted(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    with pytest.raises(ValueError):
+        store.aggregate("BTCUSDT", "1m", now_ms=1_000_000)
