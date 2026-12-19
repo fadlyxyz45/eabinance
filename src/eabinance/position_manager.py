@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from eabinance.client import api_bool
+from eabinance.client import BinanceAPIError, api_bool
 from eabinance.executor import ExecutionError
 from eabinance.trailing import trailing_stop_price
 
