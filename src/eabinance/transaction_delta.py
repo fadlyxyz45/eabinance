@@ -260,9 +260,8 @@ class TransactionVolumeDelta:
     ) -> None:
         """Certify a bounded REST snapshot without assuming older rows are complete.
 
-        Only gaps fully covered by the verified time window are removed. The
-        legacy unbounded sentinel is also removed because this snapshot proves
-        continuity throughout the current window; gaps outside it remain.
+        Fully covered bounded gaps are removed. A legacy unbounded gap is
+        narrowed to the period before this window and remains unresolved.
         """
         values = (from_ms, through_ms, first_aggregate_id, last_aggregate_id)
         if (
