@@ -486,7 +486,7 @@ class PositionManager:
                 or replacement.get("clientAlgoId") not in (None, client_algo_id)
             ):
                 raise ExecutionError(
-                    f"{symbol} replacement STOP_MARKET was not exchange-confirmed; old stop retained."
+                    f"{symbol} replacement STOP_MARKET was not confirmed by Binance; old stop retained."
                 )
 
             # Persist the new active stop before canceling the old one. If cancel fails,
