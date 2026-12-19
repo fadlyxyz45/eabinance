@@ -238,6 +238,43 @@ def test_klines_rejects_invalid_parameters(symbol, interval, limit):
         make_client().klines(symbol, interval, limit)
 
 
+def test_agg_trades_uses_public_demo_endpoint_and_validated_query():
+    rows = [{"a": 17, "p": "100", "q": "0.25", "T": 123456, "m": False}]
+    session = FakeSession(FakeResponse(rows))
+    client = make_client(session)
+
+    assert client.agg_trades(
+        "BTCUSDT", from_id=17, limit=250
+    ) == rows
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/aggTrades"
+    assert params == {"symbol": "BTCUSDT", "fromId": 17, "limit": 250}
+    assert allow_redirects is False
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"from_id": -1},
+        {"from_id": True},
+        {"start_time": 0},
+        {"end_time": True},
+        {"start_time": 200, "end_time": 100},
+        {"from_id": 1, "start_time": 100},
+        {"limit": 0},
+        {"limit": 1001},
+    ],
+)
+def test_agg_trades_rejects_invalid_query_parameters(kwargs):
+    with pytest.raises(ValueError):
+        make_client().agg_trades("BTCUSDT", **kwargs)
+
+
+def test_agg_trades_rejects_invalid_symbol():
+    with pytest.raises(ValueError, match="symbol"):
+        make_client().agg_trades("btcusdt")
+
+
 def test_client_exposes_only_supported_methods():
     public_methods = {
         name
@@ -247,6 +284,7 @@ def test_client_exposes_only_supported_methods():
     assert public_methods == {
         "account",
         "account_config",
+        "agg_trades",
         "cancel_algo_order",
         "close_market_position",
         "commission_rate",

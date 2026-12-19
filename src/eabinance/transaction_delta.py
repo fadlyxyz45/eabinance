@@ -1,0 +1,265 @@
+"""Durable transaction-level USD-M Futures volume delta telemetry.
+
+This module is intentionally independent of signal generation and execution.
+It consumes Binance aggregate trades and exposes only complete, reconciled bars.
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+BAR_MS = {"5m": 300_000, "15m": 900_000}
+
+
+class InvalidTrade(ValueError):
+    """An aggregate trade payload is malformed."""
+
+
+def _decimal(value: Any, field: str) -> Decimal:
+    if isinstance(value, bool):
+        raise InvalidTrade(f"{field} must be numeric")
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise InvalidTrade(f"{field} must be numeric") from None
+    if not result.is_finite():
+        raise InvalidTrade(f"{field} must be finite")
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class Trade:
+    aggregate_id: int
+    price: Decimal
+    quantity: Decimal
+    trade_time_ms: int
+    buyer_is_maker: bool
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> Trade:
+        try:
+            aggregate_id = payload["a"]
+            trade_time = payload["T"]
+            maker = payload["m"]
+            if isinstance(aggregate_id, bool) or not isinstance(aggregate_id, int) or aggregate_id < 0:
+                raise InvalidTrade("aggregate trade id is invalid")
+            if isinstance(trade_time, bool) or not isinstance(trade_time, int) or trade_time <= 0:
+                raise InvalidTrade("trade timestamp is invalid")
+            if not isinstance(maker, bool):
+                raise InvalidTrade("buyer-is-maker flag is invalid")
+            price = _decimal(payload["p"], "price")
+            quantity = _decimal(payload["q"], "quantity")
+            if price <= 0 or quantity <= 0:
+                raise InvalidTrade("price and quantity must be positive")
+            return cls(aggregate_id, price, quantity, trade_time, maker)
+        except KeyError as exc:
+            raise InvalidTrade(f"missing aggregate trade field: {exc.args[0]}") from None
+
+
+class TransactionVolumeDelta:
+    """Persist aggregate trades and derive M5/M15 taker buy/sell delta bars."""
+
+    def __init__(self, path: str | Path = ".runtime/transaction-volume-delta.sqlite3") -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS agg_trade (
+                symbol TEXT NOT NULL,
+                aggregate_id INTEGER NOT NULL,
+                trade_time_ms INTEGER NOT NULL,
+                price TEXT NOT NULL,
+                quantity TEXT NOT NULL,
+                buyer_is_maker INTEGER NOT NULL CHECK(buyer_is_maker IN (0,1)),
+                PRIMARY KEY(symbol, aggregate_id)
+            )""")
+            db.execute("""CREATE INDEX IF NOT EXISTS idx_agg_trade_time
+                ON agg_trade(symbol, trade_time_ms)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS stream_state (
+                symbol TEXT PRIMARY KEY,
+                last_event_time_ms INTEGER NOT NULL,
+                last_aggregate_id INTEGER NOT NULL,
+                gap_detected INTEGER NOT NULL DEFAULT 0,
+                reconciled_through_ms INTEGER NOT NULL DEFAULT 0
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS unresolved_gap (
+                symbol TEXT NOT NULL,
+                first_missing_id INTEGER NOT NULL,
+                last_missing_id INTEGER NOT NULL,
+                start_time_ms INTEGER NOT NULL,
+                end_time_ms INTEGER NOT NULL,
+                PRIMARY KEY(symbol, first_missing_id, last_missing_id)
+            )""")
+            # Preserve pre-migration gap state conservatively. Existing gaps
+            # have no recorded time bounds, so invalidate all bars until a
+            # complete ID-range reconciliation proves recovery.
+            db.execute(
+                """INSERT OR IGNORE INTO unresolved_gap
+                   (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                   SELECT symbol, 0, 0, 0, 9223372036854775807
+                   FROM stream_state WHERE gap_detected=1"""
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=30)
+        db.execute("PRAGMA busy_timeout=30000")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def ingest(self, symbol: str, payload: dict[str, Any], *, source: str = "websocket") -> bool:
+        """Insert one aggTrade; return False for an already-seen aggregate id."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be uppercase alphanumeric")
+        if source not in {"websocket", "rest"}:
+            raise ValueError("source must be websocket or rest")
+        trade = Trade.from_payload(payload)
+        with self._connect() as db:
+            previous = db.execute(
+                "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
+                (symbol,),
+            ).fetchone()
+            cursor = db.execute(
+                """INSERT OR IGNORE INTO agg_trade
+                (symbol, aggregate_id, trade_time_ms, price, quantity, buyer_is_maker)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                (symbol, trade.aggregate_id, trade.trade_time_ms, str(trade.price),
+                 str(trade.quantity), int(trade.buyer_is_maker)),
+            )
+            inserted = cursor.rowcount == 1
+            if source == "websocket" and previous and inserted:
+                last_id, last_time = previous
+                # IDs are monotonically increasing per symbol. A gap is not
+                # silently accepted; REST reconciliation must clear it.
+                gap = int(trade.aggregate_id > last_id + 1 or trade.trade_time_ms < last_time)
+                if gap:
+                    db.execute(
+                        """INSERT OR IGNORE INTO unresolved_gap
+                           (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (
+                            symbol, last_id + 1, trade.aggregate_id - 1,
+                            min(last_time, trade.trade_time_ms), max(last_time, trade.trade_time_ms),
+                        ),
+                    )
+                db.execute(
+                    """UPDATE stream_state SET last_event_time_ms=?,
+                    last_aggregate_id=?, gap_detected=MAX(gap_detected, ?)
+                    WHERE symbol=?""",
+                    (max(last_time, trade.trade_time_ms), max(last_id, trade.aggregate_id), gap, symbol),
+                )
+            elif source == "websocket" and inserted:
+                db.execute(
+                    """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id)
+                    VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET
+                    last_event_time_ms=MAX(last_event_time_ms,excluded.last_event_time_ms),
+                    last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id)""",
+                    (symbol, trade.trade_time_ms, trade.aggregate_id),
+                )
+        return inserted
+
+    def mark_reconciled(self, symbol: str, *, through_ms: int, last_aggregate_id: int) -> None:
+        """Clear a detected gap only when stored aggregate IDs prove continuity.
+
+        The caller must first ingest every REST row in the recovery range. A
+        cursor by itself is not evidence that the missing trades were fetched.
+        """
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be uppercase alphanumeric")
+        if (
+            isinstance(through_ms, bool) or not isinstance(through_ms, int) or through_ms <= 0
+            or isinstance(last_aggregate_id, bool)
+            or not isinstance(last_aggregate_id, int) or last_aggregate_id < 0
+        ):
+            raise ValueError("reconciliation cursor is invalid")
+        with self._connect() as db:
+            bounds = db.execute(
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms)
+                   FROM agg_trade WHERE symbol=?""",
+                (symbol,),
+            ).fetchone()
+            first_id, max_id, row_count, max_trade_time = bounds
+            if first_id is None or max_id != last_aggregate_id:
+                raise ValueError("reconciliation does not cover the stored aggregate-ID range")
+            if row_count != last_aggregate_id - first_id + 1:
+                raise ValueError("reconciliation contains missing aggregate trade IDs")
+            if max_trade_time > through_ms:
+                raise ValueError("reconciliation timestamp precedes stored trades")
+            db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
+            db.execute(
+                """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
+                    gap_detected,reconciled_through_ms) VALUES(?,?,?,0,?)
+                ON CONFLICT(symbol) DO UPDATE SET
+                    reconciled_through_ms=MAX(reconciled_through_ms,excluded.reconciled_through_ms),
+                    gap_detected=0,
+                    last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id)""",
+                (symbol, through_ms, last_aggregate_id, through_ms),
+            )
+
+    def aggregate(self, symbol: str, interval: str, *, now_ms: int | None = None,
+                  grace_ms: int = 2_000) -> list[dict[str, Any]]:
+        """Return closed bars; only reconciled, gap-free bars are VALID."""
+        if interval not in BAR_MS:
+            raise ValueError("interval must be 5m or 15m")
+        if grace_ms < 0:
+            raise ValueError("grace_ms cannot be negative")
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        width = BAR_MS[interval]
+        with self._connect() as db:
+            state = db.execute(
+                """SELECT last_event_time_ms, reconciled_through_ms
+                   FROM stream_state WHERE symbol=?""", (symbol,)
+            ).fetchone()
+            gaps = db.execute(
+                """SELECT start_time_ms, end_time_ms FROM unresolved_gap
+                   WHERE symbol=?""", (symbol,)
+            ).fetchall()
+            rows = db.execute(
+                """SELECT trade_time_ms, quantity, buyer_is_maker FROM agg_trade
+                   WHERE symbol=? ORDER BY trade_time_ms, aggregate_id""", (symbol,)
+            ).fetchall()
+        if state is None:
+            return []
+        _, reconciled = state
+        buckets: dict[int, dict[str, Decimal]] = {}
+        for timestamp, quantity_text, maker in rows:
+            start = timestamp - (timestamp % width)
+            bucket = buckets.setdefault(start, {"buy": Decimal(0), "sell": Decimal(0)})
+            # Binance m=true: buyer is maker, therefore seller was taker.
+            bucket["sell" if maker else "buy"] += Decimal(quantity_text)
+        result = []
+        cumulative_delta = Decimal(0)
+        cvd_start_time_ms = min((row[0] for row in rows), default=None)
+        for start, values in sorted(buckets.items()):
+            end = start + width
+            if end + grace_ms > now:
+                continue
+            buy, sell = values["buy"], values["sell"]
+            total = buy + sell
+            overlaps_gap = any(gap_start < end and gap_end >= start for gap_start, gap_end in gaps)
+            valid = reconciled >= end and not overlaps_gap
+            cumulative_delta += buy - sell
+            result.append({
+                "symbol": symbol, "interval": interval,
+                "open_time_ms": start, "close_time_ms": end,
+                "taker_buy_base": str(buy), "taker_sell_base": str(sell),
+                "delta_base": str(buy - sell),
+                "delta_ratio": str((buy - sell) / total) if total else "0",
+                "cvd_base": str(cumulative_delta),
+                "cvd_start_time_ms": cvd_start_time_ms,
+                "status": "VALID" if valid else "INVALID",
+                "reason": None if valid else "gap_overlap" if overlaps_gap else "unreconciled",
+            })
+        return result
+
+    def ingest_rest_rows(self, symbol: str, rows: list[dict[str, Any]], *,
+                         through_ms: int, last_aggregate_id: int) -> int:
+        """Backfill REST aggTrades rows using the same dedupe key."""
+        inserted = 0
+        for row in rows:
+            inserted += int(self.ingest(symbol, row, source="rest"))
+        self.mark_reconciled(symbol, through_ms=through_ms, last_aggregate_id=last_aggregate_id)
+        return inserted
