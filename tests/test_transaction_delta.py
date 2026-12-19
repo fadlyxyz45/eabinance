@@ -48,11 +48,11 @@ def test_aggregate_id_gap_invalidates_until_rest_reconciliation(tmp_path):
 def test_new_gap_does_not_invalidate_preceding_closed_bar(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", payload(1, 100_000))
-    store.ingest("BTCUSDT", payload(2, 200_000))
-    store.mark_reconciled("BTCUSDT", through_ms=300_000, last_aggregate_id=2)
+    store.ingest("BTCUSDT", payload(2, 800_000))
+    store.mark_reconciled("BTCUSDT", through_ms=900_000, last_aggregate_id=2)
 
-    store.ingest("BTCUSDT", payload(4, 700_000))
-    bars = store.aggregate("BTCUSDT", "5m", now_ms=1_002_000)
+    store.ingest("BTCUSDT", payload(4, 1_300_000))
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=1_502_000)
     assert bars[0]["status"] == "VALID"
     assert bars[1]["status"] == "INVALID"
     assert bars[1]["reason"] == "gap_overlap"
