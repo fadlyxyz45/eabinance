@@ -51,6 +51,7 @@ def main() -> int:
         assets = _require_list(account, "assets")
         account_positions = _require_list(account, "positions")
         open_orders = client.open_orders()
+        open_algo_orders = client.open_algo_orders()
         position_mode = client.position_mode()
         multi_assets_mode = client.multi_assets_mode()
 
@@ -85,6 +86,9 @@ def main() -> int:
         order_symbols = sorted(
             {str(order.get("symbol")) for order in open_orders if order.get("symbol")}
         )
+        algo_order_symbols = sorted(
+            {str(order.get("symbol")) for order in open_algo_orders if order.get("symbol")}
+        )
         dual_side = position_mode.get("dualSidePosition")
         if not isinstance(dual_side, bool):
             raise BinanceAPIError("Binance Demo returned an invalid position mode.")
@@ -104,6 +108,8 @@ def main() -> int:
             "nonzero_positions": positions,
             "open_order_count": len(open_orders),
             "open_order_symbols": order_symbols,
+            "open_algo_order_count": len(open_algo_orders),
+            "open_algo_order_symbols": algo_order_symbols,
             "position_mode": "HEDGE" if dual_side else "ONE-WAY",
             "order_execution": "NOT CALLED",
             "order_mutation": "AVAILABLE IN DEMO EXECUTOR; NOT CALLED BY PREFLIGHT",
