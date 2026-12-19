@@ -54,6 +54,32 @@ def _position_for_symbol(positions: list[dict[str, Any]], symbol: str) -> dict[s
     )
 
 
+def _validate_trigger_against_mark(
+    client: BinanceDemoReadOnlyClient,
+    *,
+    symbol: str,
+    direction: str,
+    order_type: str,
+    trigger_price: Decimal,
+) -> None:
+    """Reject a conditional trigger already crossed by Binance MARK_PRICE."""
+    try:
+        mark = Decimal(str(client.mark_price(symbol)["markPrice"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} MARK_PRICE is missing or invalid; refusing protective order.") from None
+    if not mark.is_finite() or mark <= 0:
+        raise ExecutionError(f"{symbol} MARK_PRICE is missing or invalid; refusing protective order.")
+    if direction == "LONG":
+        valid = trigger_price < mark if order_type == "STOP_MARKET" else trigger_price > mark
+    else:
+        valid = trigger_price > mark if order_type == "STOP_MARKET" else trigger_price < mark
+    if not valid:
+        raise ExecutionError(
+            f"{symbol} {order_type} trigger {trigger_price} is not valid against "
+            f"current MARK_PRICE {mark} for {direction}; refusing protective order."
+        )
+
+
 def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
     row = _position_for_symbol(client.position_risk(), symbol)
     if row is None:
@@ -238,6 +264,10 @@ def execute_candidate(
             reward_risk=Decimal(2),
         )
         protective_side = "SELL" if direction == "LONG" else "BUY"
+        _validate_trigger_against_mark(
+            client, symbol=symbol, direction=direction,
+            order_type="STOP_MARKET", trigger_price=bracket["stop_loss"],
+        )
         sl_order = client.place_algo_order(
             symbol=symbol,
             side=protective_side,
@@ -246,6 +276,10 @@ def execute_candidate(
         )
         if sl_order.get("algoStatus") != "NEW" or sl_order.get("algoId") is None:
             raise ExecutionError(f"{symbol} STOP_MARKET acceptance could not be confirmed.")
+        _validate_trigger_against_mark(
+            client, symbol=symbol, direction=direction,
+            order_type="TAKE_PROFIT_MARKET", trigger_price=bracket["take_profit"],
+        )
         tp_order = client.place_algo_order(
             symbol=symbol,
             side=protective_side,
