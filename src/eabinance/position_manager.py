@@ -117,27 +117,14 @@ def _order_type(order: dict[str, Any]) -> str:
     return str(order.get("orderType", order.get("type", ""))).upper()
 
 
-def _active_stop_orders(
-    orders: list[dict[str, Any]], symbol: str, side: str
+def _active_protective_orders(
+    orders: list[dict[str, Any]], symbol: str, side: str, order_type: str,
 ) -> list[dict[str, Any]]:
+    """Return active close-all protective orders matching the position side."""
     return [
         order for order in orders
         if order.get("symbol") == symbol
-        and _order_type(order) == "STOP_MARKET"
-        and str(order.get("side", "")).upper() == side
-        and order.get("algoStatus", "NEW") == "NEW"
-        and api_bool(order.get("closePosition"))
-        and order.get("algoId") is not None
-    ]
-
-def _active_take_profit_orders(
-    orders: list[dict[str, Any]], symbol: str, side: str
-) -> list[dict[str, Any]]:
-    """Return exchange-confirmed close-all TAKE_PROFIT_MARKET orders."""
-    return [
-        order for order in orders
-        if order.get("symbol") == symbol
-        and _order_type(order) == "TAKE_PROFIT_MARKET"
+        and _order_type(order) == order_type
         and str(order.get("side", "")).upper() == side
         and order.get("algoStatus", "NEW") == "NEW"
         and api_bool(order.get("closePosition"))
@@ -236,7 +223,7 @@ class PositionManager:
 
             state = self.store.get(symbol)
             symbol_orders = client.open_algo_orders(symbol)
-            stops = _active_stop_orders(symbol_orders, symbol, side)
+            stops = _active_protective_orders(symbol_orders, symbol, side, "STOP_MARKET")
             if not stops:
                 self._emergency_close(client, symbol, amount)
                 reason = (
@@ -248,7 +235,7 @@ class PositionManager:
                     f"{symbol} {reason}; reduce-only emergency close submitted and exchange-confirmed flat."
                 )
 
-            take_profits = _active_take_profit_orders(symbol_orders, symbol, side)
+            take_profits = _active_protective_orders(symbol_orders, symbol, side, "TAKE_PROFIT_MARKET")
             if not take_profits:
                 self._emergency_close(client, symbol, amount)
                 cleanup_errors: list[str] = []
