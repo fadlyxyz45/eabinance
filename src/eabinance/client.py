@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -262,26 +263,57 @@ class BinanceDemoReadOnlyClient:
             },
         )
 
+    @staticmethod
+    def _validate_client_algo_id(client_algo_id: str) -> None:
+        if (
+            not isinstance(client_algo_id, str)
+            or not 1 <= len(client_algo_id) <= 36
+            or re.fullmatch(r"[.A-Z:/a-z0-9_-]+", client_algo_id) is None
+        ):
+            raise ValueError("client_algo_id must match Binance's 1-36 character Algo ID format.")
+
+    def query_algo_order(
+        self, symbol: str, *, algo_id: int | None = None,
+        client_algo_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Query one conditional order by its exchange ID or client-generated ID."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
+        if (algo_id is None) == (client_algo_id is None):
+            raise ValueError("provide exactly one Algo Order identifier.")
+        params: dict[str, Any] = {"symbol": symbol}
+        if algo_id is not None:
+            if isinstance(algo_id, bool) or not isinstance(algo_id, int) or algo_id <= 0:
+                raise ValueError("algo_id must be a positive integer.")
+            params["algoId"] = algo_id
+        else:
+            self._validate_client_algo_id(client_algo_id)
+            params["clientAlgoId"] = client_algo_id
+        return self._get("/fapi/v1/algoOrder", params, signed=True)
+
     def place_algo_order(
-        self, *, symbol: str, side: str, order_type: str, trigger_price: str
+        self, *, symbol: str, side: str, order_type: str, trigger_price: str,
+        client_algo_id: str | None = None,
     ) -> dict[str, Any]:
         if side not in {"BUY", "SELL"}:
             raise ValueError("side must be BUY or SELL.")
         if order_type not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
             raise ValueError("unsupported protective order type.")
-        return self._post_json(
-            "/fapi/v1/algoOrder",
-            {
-                "algoType": "CONDITIONAL",
-                "symbol": symbol,
-                "side": side,
-                "type": order_type,
-                "triggerPrice": trigger_price,
-                "workingType": "MARK_PRICE",
-                "closePosition": "true",
-                "priceProtect": "TRUE",
-            },
-        )
+        if client_algo_id is not None:
+            self._validate_client_algo_id(client_algo_id)
+        params: dict[str, Any] = {
+            "algoType": "CONDITIONAL",
+            "symbol": symbol,
+            "side": side,
+            "type": order_type,
+            "triggerPrice": trigger_price,
+            "workingType": "MARK_PRICE",
+            "closePosition": "true",
+            "priceProtect": "TRUE",
+        }
+        if client_algo_id is not None:
+            params["clientAlgoId"] = client_algo_id
+        return self._post_json("/fapi/v1/algoOrder", params)
 
     def cancel_algo_order(self, *, symbol: str, algo_id: int) -> dict[str, Any]:
         return self._delete_json(
