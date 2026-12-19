@@ -20,7 +20,8 @@ possible adaptation. No external source files are copied into this repository.
    - Memory is advisory telemetry only. It does not alter order-flow signals, ranking, sizing, or execution permission.
    - A storage failure does not block scanning or position protection.
 
-2. **Stale/future market-data rejection**
+2. **Independent final signal validation and stale/future market-data rejection**
+   - Executor independently fetches and revalidates M5/M15 directional agreement immediately before MARKET submission; a reversed, unaligned, incomplete, or stale signal is refused.
    - Scanner reads Binance server time and validates the latest completed M5 and M15 candle close times.
    - M5 data older than 10 minutes, M15 data older than 30 minutes, or future-dated candles are rejected per symbol.
    - Exchange server-time failure blocks the scan rather than trusting the local device clock.
