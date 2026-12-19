@@ -392,3 +392,32 @@ def test_ambiguous_algo_post_with_unavailable_query_closes_position_and_verifies
 
     assert len(client.closed) == 1
     assert client.canceled == []
+
+
+
+@pytest.mark.parametrize("order_type", ["STOP_MARKET", "TAKE_PROFIT_MARKET"])
+def test_algo_timeout_reconciliation_falls_back_to_exact_open_algo_list(order_type):
+    class DelayedQueryVisibilityClient(FakeClient):
+        def open_algo_orders(self, symbol=None):
+            return [
+                {**order, "symbol": symbol}
+                for order in self.algos.values()
+                if order["algoStatus"] == "NEW"
+            ]
+
+        def query_algo_order(self, symbol, *, algo_id=None, client_algo_id=None):
+            raise BinanceAPIError(
+                "Binance Demo returned HTTP 400; Binance code -2013; Order does not exist."
+            )
+
+        def place_algo_order(self, **kwargs):
+            response = super().place_algo_order(**kwargs)
+            if kwargs["order_type"] == order_type:
+                raise BinanceAPIError("Binance Demo POST outcome is unknown")
+            return response
+
+    client = DelayedQueryVisibilityClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["status"] == "FILLED_AND_PROTECTED"
+    assert len([item for item in client.posts if item[0] == order_type]) == 1
