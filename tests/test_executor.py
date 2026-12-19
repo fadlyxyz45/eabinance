@@ -315,6 +315,6 @@ def test_market_order_sizing_prefers_market_lot_size_filter():
         ]
     })
     assert (step, minimum, maximum, tick, notional) == (
-        Decimal("0.1"), Decimal("0.1"), Decimal("100"),
-        Decimal("0.01"), Decimal("5"),
+        Decimal("0.1"), Decimal("0.1"), Decimal(100),
+        Decimal("0.01"), Decimal(5),
     )
