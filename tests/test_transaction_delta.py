@@ -146,3 +146,39 @@ def test_reconciliation_batch_rejects_invalid_size(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     with pytest.raises(ValueError, match="batch_size"):
         store.next_reconciliation_batch(["BTCUSDT"], batch_size=0)
+
+
+def test_late_websocket_trade_does_not_create_inverted_gap_or_move_cursor(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(10, 100_000))
+    store.ingest("BTCUSDT", payload(12, 200_000))
+    assert store.ingest("BTCUSDT", payload(11, 150_000))
+
+    with store._connect() as db:
+        gaps = db.execute(
+            "SELECT first_missing_id, last_missing_id FROM unresolved_gap WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchall()
+        cursor = db.execute(
+            "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+
+    assert gaps == [(11, 11)]
+    assert cursor == (12, 200_000)
+
+
+def test_conflicting_duplicate_aggregate_id_is_rejected_without_overwrite(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    original = payload(10, 100_000, quantity="1")
+    assert store.ingest("BTCUSDT", original)
+    with pytest.raises(InvalidTrade, match="conflicts with stored payload"):
+        store.ingest("BTCUSDT", payload(10, 100_000, quantity="9"))
+
+    with store._connect() as db:
+        row = db.execute(
+            "SELECT trade_time_ms, price, quantity, buyer_is_maker FROM agg_trade "
+            "WHERE symbol=? AND aggregate_id=?",
+            ("BTCUSDT", 10),
+        ).fetchone()
+    assert row == (100_000, "100", "1", 0)
