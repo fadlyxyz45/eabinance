@@ -640,3 +640,49 @@ def test_executor_rejects_stale_flow_at_final_entry_boundary():
 
     assert client.posts == []
 
+
+
+def test_aggtrade_candidate_requires_transaction_store_before_market_submission():
+    client = FakeClient()
+    with pytest.raises(ExecutionError, match="requires its reconciled transaction store"):
+        execute_candidate(client, {
+            "symbol": "BTCUSDT",
+            "direction": "LONG",
+            "signal_source": "RECONCILED_AGGTRADES",
+        })
+    assert client.posts == []
+
+
+def test_aggtrade_candidate_is_blocked_when_fresh_transaction_flow_disagrees():
+    class FreshTransactionStore:
+        def aggregate(self, symbol, interval, *, now_ms):
+            width = 300_000 if interval == "5m" else 900_000
+            first_start = (now_ms // width) * width - 12 * width
+            cvd = Decimal(0)
+            bars = []
+            for index in range(12):
+                cvd += Decimal(20)
+                start = first_start + index * width
+                bars.append({
+                    "status": "VALID",
+                    "open_time_ms": start,
+                    "close_time_ms": start + width,
+                    "cvd_start_time_ms": first_start,
+                    "taker_buy_base": "60",
+                    "taker_sell_base": "40",
+                    "cvd_base": str(cvd),
+                })
+            return bars
+
+    client = FakeClient()
+    with pytest.raises(ExecutionError, match="no longer confirms SHORT"):
+        execute_candidate(
+            client,
+            {
+                "symbol": "BTCUSDT",
+                "direction": "SHORT",
+                "signal_source": "RECONCILED_AGGTRADES",
+            },
+            transaction_delta=FreshTransactionStore(),
+        )
+    assert client.posts == []
