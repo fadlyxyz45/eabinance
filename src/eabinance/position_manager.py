@@ -195,6 +195,41 @@ class PositionManager:
                 f"positionAmt={remaining_amount}{detail}. Manual intervention required."
             )
 
+    @staticmethod
+    def _cleanup_flat_protective_orders(client: Any, symbol: str) -> None:
+        """Cancel and verify this symbol's close-all protective orders after flattening."""
+        try:
+            orders = client.open_algo_orders(symbol)
+            for order in orders:
+                if (
+                    order.get("symbol") != symbol
+                    or _order_type(order) not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+                    or not api_bool(order.get("closePosition"))
+                ):
+                    continue
+                raw_algo_id = order.get("algoId")
+                if isinstance(raw_algo_id, bool) or raw_algo_id is None:
+                    raise ValueError("protective order has no valid algoId")
+                algo_id = int(raw_algo_id)
+                if algo_id <= 0:
+                    raise ValueError("protective order has no valid algoId")
+                client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
+
+            remaining = [
+                order for order in client.open_algo_orders(symbol)
+                if order.get("symbol") == symbol
+                and _order_type(order) in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+                and api_bool(order.get("closePosition"))
+            ]
+            if remaining:
+                ids = [str(order.get("algoId", "UNKNOWN")) for order in remaining]
+                raise RuntimeError(f"protective orders remain active: {ids}")
+        except Exception as exc:
+            raise ExecutionError(
+                f"{symbol} is flat but protective-order cleanup could not be verified; "
+                "manual exchange reconciliation is required."
+            ) from exc
+
     def monitor(self, client: Any) -> list[dict[str, Any]]:
         mode = client.position_mode()
         if mode.get("dualSidePosition") is not False:
@@ -239,6 +274,7 @@ class PositionManager:
             stops = _active_protective_orders(symbol_orders, symbol, side, "STOP_MARKET")
             if not stops:
                 self._emergency_close(client, symbol, amount)
+                self._cleanup_flat_protective_orders(client, symbol)
                 reason = (
                     "has no confirmed STOP_MARKET"
                     if state is None
@@ -251,18 +287,11 @@ class PositionManager:
             take_profits = _active_protective_orders(symbol_orders, symbol, side, "TAKE_PROFIT_MARKET")
             if not take_profits:
                 self._emergency_close(client, symbol, amount)
-                cleanup_errors: list[str] = []
-                for protective in stops:
-                    try:
-                        client.cancel_algo_order(
-                            symbol=symbol, algo_id=int(protective["algoId"])
-                        )
-                    except (BinanceAPIError, OSError, TypeError, ValueError, KeyError):
-                        cleanup_errors.append(str(protective["algoId"]))
+                self._cleanup_flat_protective_orders(client, symbol)
                 raise ExecutionError(
                     f"{symbol} has no active protective TAKE_PROFIT_MARKET; "
-                    "reduce-only emergency close submitted and exchange-confirmed flat. "
-                    f"remaining STOP_MARKET cleanup failures={cleanup_errors}."
+                    "reduce-only emergency close submitted, exchange-confirmed flat, "
+                    "and protective-order cleanup verified."
                 )
 
             # Validate the TP against the same MARK_PRICE basis used by the
@@ -283,18 +312,11 @@ class PositionManager:
                     valid_take_profits.append(take_profit)
             if not valid_take_profits:
                 self._emergency_close(client, symbol, amount)
-                cleanup_errors = []
-                for protective in [*stops, *take_profits]:
-                    try:
-                        client.cancel_algo_order(
-                            symbol=symbol, algo_id=int(protective["algoId"])
-                        )
-                    except (BinanceAPIError, OSError, TypeError, ValueError, KeyError):
-                        cleanup_errors.append(str(protective["algoId"]))
+                self._cleanup_flat_protective_orders(client, symbol)
                 raise ExecutionError(
                     f"{symbol} active TAKE_PROFIT_MARKET is invalid or crossed MARK_PRICE; "
-                    "reduce-only emergency close submitted and exchange-confirmed flat. "
-                    f"protective-order cleanup failures={cleanup_errors}."
+                    "reduce-only emergency close submitted, exchange-confirmed flat, "
+                    "and protective-order cleanup verified."
                 )
 
             # Binance position-risk entryPrice can carry more precision than
@@ -331,9 +353,11 @@ class PositionManager:
                 or (direction == "SHORT" and stop_price <= mark)
             ):
                 self._emergency_close(client, symbol, amount)
+                self._cleanup_flat_protective_orders(client, symbol)
                 raise ExecutionError(
                     f"{symbol} active STOP_MARKET has crossed MARK_PRICE; "
-                    "reduce-only emergency close submitted and exchange-confirmed flat."
+                    "reduce-only emergency close submitted, exchange-confirmed flat, "
+                    "and protective-order cleanup verified."
                 )
 
             if state is None:
@@ -401,8 +425,10 @@ class PositionManager:
             # Do not submit a stop that is already through the current MARK_PRICE.
             if (direction == "LONG" and desired >= mark) or (direction == "SHORT" and desired <= mark):
                 self._emergency_close(client, symbol, amount)
+                self._cleanup_flat_protective_orders(client, symbol)
                 raise ExecutionError(
-                    f"{symbol} trailing level has crossed MARK_PRICE; reduce-only emergency close submitted and exchange-confirmed flat."
+                    f"{symbol} trailing level has crossed MARK_PRICE; reduce-only emergency close "
+                    "submitted, exchange-confirmed flat, and protective-order cleanup verified."
                 )
 
             replacement = client.place_algo_order(
