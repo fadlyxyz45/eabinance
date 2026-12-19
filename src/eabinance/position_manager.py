@@ -248,6 +248,7 @@ class PositionManager:
             # If cancellation fails, the next cycle can safely repeat reconciliation.
             if (
                 state is None
+                or state["entry_price"] != entry
                 or state["stop_algo_id"] != stop_id
                 or state["stop_price"] != stop_price
             ):
