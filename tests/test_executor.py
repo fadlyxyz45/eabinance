@@ -67,6 +67,9 @@ class FakeClient:
     def ticker_price(self, symbol):
         return {"symbol": symbol, "price": "100"}
 
+    def mark_price(self, symbol):
+        return {"symbol": symbol, "markPrice": "100"}
+
     def place_market_order(self, **kwargs):
         self.posts.append(("MARKET", kwargs))
         return {"orderId": 1, "status": "FILLED", "executedQty": "5", "avgPrice": "100"}
@@ -198,3 +201,17 @@ def test_emergency_close_requires_exchange_confirmation_that_position_is_flat():
     assert "exchange still reports positionAmt=0.5" in str(exc.value)
     assert len(client.closed) == 1
 
+
+
+def test_invalid_stop_trigger_is_blocked_before_algo_submission_and_emergency_closes():
+    class CrossedStopClient(FakeClient):
+        def mark_price(self, symbol):
+            return {"symbol": symbol, "markPrice": "96"}
+
+    client = CrossedStopClient()
+    with pytest.raises(ExecutionError, match="STOP_MARKET trigger.*not valid against current MARK_PRICE"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert [item[0] for item in client.posts] == ["MARKET"]
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
