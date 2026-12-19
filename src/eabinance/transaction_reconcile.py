@@ -129,6 +129,65 @@ class AggregateTradeReconciler:
         )
         return {"reconciled": True, "inserted": inserted, "pages": pages}
 
+    def _bootstrap_existing_window(
+        self, symbol: str, *, through_ms: int
+    ) -> dict[str, int | bool]:
+        """Re-certify recent history in a legacy store using a bounded REST window.
+
+        Older database rows and gaps are retained. Only the window fetched and
+        proven contiguous by aggregate trade ID is eligible for certification.
+        """
+        start_ms = max(1, through_ms - self.bootstrap_lookback_ms)
+        inserted = 0
+        pages = 0
+        expected_id: int | None = None
+        first_id: int | None = None
+        cursor: int | None = None
+
+        while pages < self.max_pages:
+            if cursor is None:
+                rows = self.client.agg_trades(
+                    symbol, start_time=start_ms, end_time=through_ms,
+                    limit=self.page_limit,
+                )
+            else:
+                rows = self.client.agg_trades(
+                    symbol, from_id=cursor, limit=self.page_limit
+                )
+            pages += 1
+            if not rows:
+                break
+            next_id, accepted_count, cutoff_reached = self._validate_page(
+                rows, expected_id, start_ms, through_ms
+            )
+            accepted_rows = rows[:accepted_count]
+            if accepted_rows and first_id is None:
+                first_id = accepted_rows[0]["a"]
+            for row in accepted_rows:
+                inserted += int(self.store.ingest(symbol, row, source="rest"))
+            if accepted_count:
+                expected_id = next_id
+                cursor = next_id
+            if cutoff_reached or len(rows) < self.page_limit:
+                break
+        else:
+            raise ReconciliationError("REST bootstrap exceeded its page safety limit")
+
+        if first_id is None or expected_id is None:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
+        last_id = expected_id - 1
+        bounds = self.store.reconciliation_bounds(symbol)
+        if bounds is None or through_ms - bounds["last_trade_time_ms"] > MAX_TRADE_AGE_MS:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
+        try:
+            self.store.mark_reconciled_window(
+                symbol, from_ms=start_ms, through_ms=through_ms,
+                first_aggregate_id=first_id, last_aggregate_id=last_id,
+            )
+        except ValueError as exc:
+            raise ReconciliationError(str(exc)) from None
+        return {"reconciled": True, "inserted": inserted, "pages": pages}
+
     def reconcile(self, symbol: str, *, through_ms: int) -> dict[str, int | bool]:
         """Backfill unseen/missing IDs; never certify a partial or non-contiguous range."""
         if isinstance(through_ms, bool) or not isinstance(through_ms, int) or through_ms <= 0:
@@ -136,6 +195,8 @@ class AggregateTradeReconciler:
         bounds = self.store.reconciliation_bounds(symbol)
         if bounds is None:
             return self._bootstrap(symbol, through_ms=through_ms)
+        if not bounds["reconciled_from_ms"]:
+            return self._bootstrap_existing_window(symbol, through_ms=through_ms)
 
         if bounds["reconciled_through_ms"] and not bounds["unresolved_gaps"]:
             cursor = bounds["last_id"] + 1
