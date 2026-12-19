@@ -357,7 +357,7 @@ def execute_candidate(
             if protective and protective.get("algoId") is not None:
                 try:
                     client.cancel_algo_order(symbol=symbol, algo_id=int(protective["algoId"]))
-                except Exception as cancel_exc:
+                except (BinanceAPIError, OSError, TypeError, ValueError, KeyError) as cancel_exc:
                     cleanup_errors.append(type(cancel_exc).__name__)
 
         # Preserve sanitized Binance API diagnostics so a Demo rejection can be
