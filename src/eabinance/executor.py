@@ -10,6 +10,7 @@ from uuid import uuid4
 from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
+from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
 from eabinance.order_audit import OrderAuditJournal
 from eabinance.sizing import calculate_order_size
 
@@ -42,6 +43,42 @@ def _audit_event(
             raise ExecutionError(
                 f"{symbol} audit journal unavailable before MARKET submission; refusing entry."
             ) from exc
+
+
+def _validate_fresh_order_flow(
+    client: BinanceDemoReadOnlyClient,
+    *,
+    symbol: str,
+    expected_direction: str,
+) -> dict[str, str]:
+    """Independently revalidate aligned M5/M15 flow immediately before entry."""
+    try:
+        server_time_ms = int(client.server_time()["serverTime"])
+        m5_rows = client.klines(symbol, "5m", 13)
+        m15_rows = client.klines(symbol, "15m", 13)
+        if server_time_ms <= 0 or len(m5_rows) < 13 or len(m15_rows) < 13:
+            raise ExecutionError(f"{symbol} fresh flow data is incomplete; refusing MARKET entry.")
+        m5_age = server_time_ms - int(m5_rows[-2][6])
+        m15_age = server_time_ms - int(m15_rows[-2][6])
+        if m5_age < 0 or m5_age > 600_000 or m15_age < 0 or m15_age > 1_800_000:
+            raise ExecutionError(f"{symbol} fresh flow candles are stale or future-dated; refusing MARKET entry.")
+        m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=Decimal("0.05"))
+        m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=Decimal("0.05"))
+        signal = combine_order_flow(m5, m15)
+    except ExecutionError:
+        raise
+    except (BinanceAPIError, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ExecutionError(f"{symbol} fresh M5/M15 flow could not be validated; refusing MARKET entry.") from exc
+    if signal is None or signal["direction"] != expected_direction:
+        raise ExecutionError(
+            f"{symbol} M5/M15 order flow no longer confirms {expected_direction}; refusing MARKET entry."
+        )
+    return {
+        "direction": str(signal["direction"]),
+        "score": str(signal["score"]),
+        "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+        "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+    }
 
 
 def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
@@ -487,6 +524,17 @@ def execute_candidate(
     if client.open_algo_orders(symbol):
         return {"symbol": symbol, "status": "SKIPPED", "reason": "open conditional order appeared before submit"}
 
+    # Revalidate the original strategy on fresh exchange data at the
+    # final entry boundary. A previously valid scan signal may have expired.
+    validated_flow = _validate_fresh_order_flow(
+        client, symbol=symbol, expected_direction=direction
+    )
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="SIGNAL_REVALIDATION_PASSED",
+        details=validated_flow,
+    )
+
     order_side = "BUY" if direction == "LONG" else "SELL"
     client_order_id = f"flow-{uuid4().hex[:24]}"
     _audit_event(
@@ -757,6 +805,7 @@ def execute_candidate(
     return {
         "symbol": symbol,
         "direction": direction,
+        "validated_flow_score": validated_flow["score"],
         "status": (
             "FILLED_AND_PROTECTED"
             if order_status == "FILLED"
