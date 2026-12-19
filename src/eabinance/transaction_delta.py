@@ -225,11 +225,12 @@ class TransactionVolumeDelta:
             raise ValueError("reconciliation cursor or coverage start is invalid")
         with self._connect() as db:
             bounds = db.execute(
-                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms)
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms),
+                          MIN(trade_time_ms)
                    FROM agg_trade WHERE symbol=?""",
                 (symbol,),
             ).fetchone()
-            first_id, max_id, row_count, max_trade_time = bounds
+            first_id, max_id, row_count, max_trade_time, first_trade_time = bounds
             if first_id is None or max_id != last_aggregate_id:
                 raise ValueError("reconciliation does not cover the stored aggregate-ID range")
             if row_count != last_aggregate_id - first_id + 1:
@@ -237,7 +238,7 @@ class TransactionVolumeDelta:
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
-            coverage_start = from_ms if from_ms is not None else int(first_id)
+            coverage_start = from_ms if from_ms is not None else int(first_trade_time)
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
                     gap_detected,reconciled_through_ms,reconciled_from_ms)
