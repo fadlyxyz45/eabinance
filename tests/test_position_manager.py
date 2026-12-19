@@ -325,6 +325,7 @@ def test_entry_price_precision_difference_preserves_same_position_identity(tmp_p
 
     assert result[0]["status"] == "INITIAL_STOP_RETAINED"
     assert client.closed == []
+    assert store.get("BTCUSDT")["entry_price"] == Decimal("0.5953399128022")
     assert store.get("BTCUSDT")["stop_algo_id"] == 10
 
 
