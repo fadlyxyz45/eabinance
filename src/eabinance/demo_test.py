@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from decimal import Decimal
 from typing import Any
@@ -77,12 +78,27 @@ def _validate_position_protection(
             )
 
 
-def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
-    """Open at most max_orders new positions within the remaining Demo capacity."""
+def run_demo_test(
+    client: Any,
+    max_orders: int = 1,
+    *,
+    symbol: str | None = None,
+    direction: str | None = None,
+) -> dict[str, Any]:
+    """Open at most max_orders Demo positions, optionally for one explicit candidate."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
         raise TypeError("max_orders must be an integer.")
     if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
         raise ValueError(f"max_orders must be between 1 and {MAX_OPEN_POSITIONS}.")
+    if (symbol is None) != (direction is None):
+        raise ValueError("symbol and direction must be supplied together.")
+    if symbol is not None:
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{5,30}", symbol):
+            raise ValueError("symbol must be an uppercase Binance symbol.")
+        if direction not in {"LONG", "SHORT"}:
+            raise ValueError("direction must be LONG or SHORT.")
+        if max_orders != 1:
+            raise ValueError("an explicit symbol/direction test requires max_orders=1.")
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
     if client.position_mode().get("dualSidePosition") is not False:
         raise ExecutionError("Test requires ONE-WAY position mode.")
@@ -118,15 +134,33 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
     if order_budget == 0:
         raise ExecutionError("No free position slots remain; no MARKET order will be submitted.")
 
-    print(
-        f"[2/4] Existing positions and their protective orders verified. "
-        f"Scanning all eligible symbols for up to {order_budget} free slots...",
-        flush=True,
-    )
-    report = scan_market(client)
-    candidates = report.get("selected_candidates")
-    if not isinstance(candidates, list):
-        raise ExecutionError("Market scan did not return a valid selected candidate list.")
+    symbols_scanned: int | None = None
+    if symbol is not None:
+        occupied_symbols = {
+            str(row.get("symbol")) for row in _active_positions(positions)
+        }
+        algo_symbols = {str(order.get("symbol")) for order in existing_algos}
+        if symbol in occupied_symbols or symbol in algo_symbols:
+            raise ExecutionError(
+                f"{symbol} already has a position or open Algo Order; refusing targeted entry."
+            )
+        candidates = [{"symbol": symbol, "direction": direction}]
+        print(
+            f"[2/4] Existing positions and protections verified. "
+            f"Validating explicit {symbol} {direction} candidate...",
+            flush=True,
+        )
+    else:
+        print(
+            f"[2/4] Existing positions and their protective orders verified. "
+            f"Scanning all eligible symbols for up to {order_budget} free slots...",
+            flush=True,
+        )
+        report = scan_market(client)
+        candidates = report.get("selected_candidates")
+        if not isinstance(candidates, list):
+            raise ExecutionError("Market scan did not return a valid selected candidate list.")
+        symbols_scanned = report.get("symbols_scanned")
     occupied_symbols = {
         str(row.get("symbol")) for row in _active_positions(positions)
     }
@@ -156,7 +190,7 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
             "environment": "BINANCE USD-M FUTURES DEMO",
             "status": "NO_SIGNAL",
             "order_submitted": False,
-            "symbols_scanned": report.get("symbols_scanned"),
+            "symbols_scanned": symbols_scanned,
             "open_position_count": open_position_count,
             "max_open_positions": MAX_OPEN_POSITIONS,
             "remaining_position_slots": available_slots,
@@ -239,7 +273,10 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
         "environment": "BINANCE USD-M FUTURES DEMO",
         "status": "DEMO_POSITIONS_FILLED_AND_PROTECTED" if filled else "NO_ORDER_EXECUTED",
         "order_submitted": bool(filled),
-        "symbols_scanned": report.get("symbols_scanned"),
+        "symbols_scanned": symbols_scanned,
+        "requested_candidate": (
+            {"symbol": symbol, "direction": direction} if symbol is not None else None
+        ),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "max_orders_requested": max_orders,
         "execution_results": executions,
@@ -267,7 +304,16 @@ def main() -> int:
         if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
             raise ValueError(f"DEMO_MAX_ORDERS must be between 1 and {MAX_OPEN_POSITIONS}.")
         client = BinanceDemoReadOnlyClient(settings)
-        result = run_demo_test(client, max_orders=max_orders)
+        symbol = os.environ.get("DEMO_TEST_SYMBOL")
+        direction = os.environ.get("DEMO_TEST_DIRECTION")
+        if (symbol is None) != (direction is None):
+            raise ValueError("Set both DEMO_TEST_SYMBOL and DEMO_TEST_DIRECTION, or neither.")
+        if symbol is not None:
+            symbol = symbol.strip().upper()
+            direction = direction.strip().upper()
+        result = run_demo_test(
+            client, max_orders=max_orders, symbol=symbol, direction=direction
+        )
         print(json.dumps(result, indent=2), flush=True)
         return 0
     except (ValueError, BinanceAPIError, ExecutionError, requests.RequestException, OSError) as exc:
