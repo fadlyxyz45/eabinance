@@ -56,12 +56,12 @@ def test_aggregate_id_gap_invalidates_until_rest_reconciliation(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", payload(20, 300_000))
     store.ingest("BTCUSDT", payload(22, 500_000))
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+    assert store.aggregate("BTCUSDT", "5m", now_ms=602_000)[0]["status"] == "INVALID"
     inserted = store.ingest_rest_rows(
         "BTCUSDT", [payload(21, 400_000)], through_ms=600_000, last_aggregate_id=22
     )
     assert inserted == 1
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "VALID"
+    assert store.aggregate("BTCUSDT", "5m", now_ms=602_000)[0]["status"] == "VALID"
 
 
 
@@ -87,11 +87,11 @@ def test_reconciliation_refuses_to_clear_gap_without_all_ids(tmp_path):
     store.ingest("BTCUSDT", payload(32, 500_000))
     with pytest.raises(ValueError, match="missing aggregate trade IDs"):
         store.mark_reconciled("BTCUSDT", through_ms=600_000, last_aggregate_id=32)
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+    assert store.aggregate("BTCUSDT", "5m", now_ms=602_000)[0]["status"] == "INVALID"
 
     store.ingest("BTCUSDT", payload(31, 400_000), source="rest")
-    store.mark_reconciled("BTCUSDT", through_ms=300_000, last_aggregate_id=32)
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "VALID"
+    store.mark_reconciled("BTCUSDT", through_ms=600_000, last_aggregate_id=32)
+    assert store.aggregate("BTCUSDT", "5m", now_ms=602_000)[0]["status"] == "VALID"
 
 
 @pytest.mark.parametrize("bad", [
