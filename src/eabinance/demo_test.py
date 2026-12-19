@@ -18,7 +18,7 @@ from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
 
 
-def run_demo_test(client: Any, max_orders: int = MAX_OPEN_POSITIONS) -> dict[str, Any]:
+def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
     """Open at most max_orders positions on a clean Demo account."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
         raise TypeError("max_orders must be an integer.")
@@ -142,7 +142,7 @@ def main() -> int:
                 "Set DEMO_ORDER_EXECUTION_ENABLED=true locally to explicitly run "
                 "this Demo capacity test."
             )
-        raw_max_orders = os.environ.get("DEMO_MAX_ORDERS", str(MAX_OPEN_POSITIONS))
+        raw_max_orders = os.environ.get("DEMO_MAX_ORDERS", "1")
         try:
             max_orders = int(raw_max_orders)
         except ValueError as exc:
