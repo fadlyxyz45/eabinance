@@ -11,12 +11,15 @@ from typing import Any
 
 import requests
 
+from eabinance.aggtrade_stream import AggregateTradeStream
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient, api_bool
 from eabinance.config import Settings
 from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.position_manager import PositionManager
-from eabinance.scanner import scan_market
+from eabinance.scanner import eligible_usdm_symbols, scan_market
+from eabinance.transaction_delta import TransactionVolumeDelta
+from eabinance.transaction_reconcile import AggregateTradeReconciler, ReconciliationError
 
 
 def _active_positions(positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -105,6 +108,7 @@ def run_demo_test(
     *,
     symbol: str | None = None,
     direction: str | None = None,
+    transaction_delta: TransactionVolumeDelta | None = None,
 ) -> dict[str, Any]:
     """Open at most max_orders Demo positions, optionally for one explicit candidate."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
@@ -188,7 +192,7 @@ def run_demo_test(
             f"Scanning all eligible symbols for up to {order_budget} free slots...",
             flush=True,
         )
-        report = scan_market(client)
+        report = scan_market(client, transaction_delta=transaction_delta)
         candidates = report.get("selected_candidates")
         if not isinstance(candidates, list):
             raise ExecutionError("Market scan did not return a valid selected candidate list.")
@@ -347,6 +351,31 @@ def main() -> int:
         if symbol is not None:
             symbol = symbol.strip().upper()
             direction = direction.strip().upper()
+        transaction_store = None
+        market_stream = None
+        if symbol is None:
+            transaction_store = TransactionVolumeDelta(
+                os.getenv("TRANSACTION_DELTA_DB", ".runtime/transaction-volume-delta.sqlite3")
+            )
+            stream_symbols = eligible_usdm_symbols(client.exchange_info())
+            market_stream = AggregateTradeStream(stream_symbols, transaction_store)
+            market_stream.start()
+            try:
+                reconciler = AggregateTradeReconciler(client, transaction_store)
+                through_ms = int(client.server_time()["serverTime"])
+                for reconcile_symbol in stream_symbols[:100]:
+                    try:
+                        reconciler.reconcile(reconcile_symbol, through_ms=through_ms)
+                    except (BinanceAPIError, ReconciliationError, ValueError, TypeError, OSError):
+                        continue
+                result = run_demo_test(
+                    client, max_orders=max_orders, transaction_delta=transaction_store
+                )
+                result["aggregate_trade_stream"] = market_stream.status()
+                print(json.dumps(result, indent=2), flush=True)
+                return 0
+            finally:
+                market_stream.stop()
         result = run_demo_test(
             client, max_orders=max_orders, symbol=symbol, direction=direction
         )
