@@ -68,7 +68,7 @@ pytest
 # ruff check .
 ~~~
 
-Add a dedicated Binance Demo API key and secret to .env locally. Do not paste credentials into chat or commit .env. Keep API-key withdrawal permission disabled.
+Add a dedicated Binance Demo API key and secret to .env locally. Do not paste credentials into chat or commit .env. Keep API-key withdrawal permission disabled. If the credentials file is outside the current project directory, point to it explicitly with `EABINANCE_ENV_FILE="$HOME/eabinance/.env"`; the setting is read before dotenv loading and does not expose the file contents.
 
 Run the account preflight:
 

@@ -37,7 +37,11 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        load_dotenv()
+        env_file = os.getenv("EABINANCE_ENV_FILE")
+        if env_file:
+            load_dotenv(dotenv_path=env_file)
+        else:
+            load_dotenv()
         api_key = os.getenv("BINANCE_DEMO_API_KEY", "").strip()
         api_secret = os.getenv("BINANCE_DEMO_API_SECRET", "").strip()
         execution_raw = os.getenv("DEMO_ORDER_EXECUTION_ENABLED", "false").strip().lower()
