@@ -377,6 +377,34 @@ class BinanceDemoReadOnlyClient:
             },
         )
 
+    def agg_trades(
+        self, symbol: str, *, from_id: int | None = None,
+        start_time: int | None = None, end_time: int | None = None,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Read USD-M aggregate trades for gap backfill (maximum 48h lookback)."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000.")
+        if from_id is not None and (isinstance(from_id, bool) or not isinstance(from_id, int) or from_id < 0):
+            raise ValueError("from_id must be a non-negative integer.")
+        for name, value in (("start_time", start_time), ("end_time", end_time)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                raise ValueError(f"{name} must be a positive integer.")
+        if from_id is not None and (start_time is not None or end_time is not None):
+            raise ValueError("from_id cannot be combined with start_time or end_time.")
+        if start_time is not None and end_time is not None and start_time > end_time:
+            raise ValueError("start_time must not exceed end_time.")
+        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if from_id is not None:
+            params["fromId"] = from_id
+        if start_time is not None:
+            params["startTime"] = start_time
+        if end_time is not None:
+            params["endTime"] = end_time
+        return self._get_list("/fapi/v1/aggTrades", params)
+
     def klines(self, symbol: str, interval: str, limit: int = 31) -> list[list[Any]]:
         if not symbol or not symbol.isalnum() or symbol != symbol.upper():
             raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
