@@ -189,7 +189,7 @@ def test_bootstrap_lookback_cannot_exceed_binance_history_window(tmp_path):
 
 def test_bootstrap_certifies_zero_trade_intervals_before_first_trade(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
-    through_ms = 15_000_000
+    through_ms = 14_400_000
     lookback_ms = 4 * 60 * 60 * 1000
     start_ms = through_ms - lookback_ms
     client = FakeAggTradeClient([trade(500, through_ms - 1_000_000)])
