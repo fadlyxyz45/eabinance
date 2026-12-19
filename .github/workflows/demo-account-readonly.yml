@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   public-connectivity:
-    if: github.ref == 'refs/heads/feat/demo-readonly-preflight'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -58,7 +58,7 @@ jobs:
 
   account-readonly:
     needs: public-connectivity
-    if: github.ref == 'refs/heads/feat/demo-readonly-preflight' && needs.public-connectivity.outputs.blocked != 'true'
+    if: github.ref == 'refs/heads/main' && needs.public-connectivity.outputs.blocked != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
