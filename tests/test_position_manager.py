@@ -531,3 +531,62 @@ def test_sqlite_store_uses_wal_full_sync_and_bounded_busy_timeout(tmp_path):
     finally:
         db.close()
 
+
+
+
+def test_scoped_monitor_never_touches_preexisting_other_symbol_state_or_orders(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+    store.save(
+        symbol="WALUSDT", direction="LONG", entry_price=Decimal("0.0212"),
+        best_price=Decimal("0.0212"), stop_algo_id=30, stop_price=Decimal("0.0211"),
+    )
+
+    class MultiPositionClient(FakeManagerClient):
+        def __init__(self):
+            super().__init__(mark="100")
+            self.orders.extend([
+                {
+                    "symbol": "WALUSDT", "algoId": 30, "orderType": "STOP_MARKET",
+                    "side": "SELL", "triggerPrice": "0.0211", "algoStatus": "NEW",
+                    "closePosition": True,
+                },
+                {
+                    "symbol": "WALUSDT", "algoId": 31, "orderType": "TAKE_PROFIT_MARKET",
+                    "side": "SELL", "triggerPrice": "0.0215", "algoStatus": "NEW",
+                    "closePosition": True,
+                },
+            ])
+
+        def position_risk(self):
+            return [
+                {
+                    "symbol": "BTCUSDT", "positionAmt": "0.5", "positionSide": "BOTH",
+                    "entryPrice": "100", "markPrice": "100",
+                },
+                {
+                    "symbol": "WALUSDT", "positionAmt": "7109", "positionSide": "BOTH",
+                    "entryPrice": "0.0212", "markPrice": "0.0212",
+                },
+            ]
+
+    client = MultiPositionClient()
+    result = PositionManager(store).monitor(client, symbols={"BTCUSDT"})
+
+    assert result[0]["symbol"] == "BTCUSDT"
+    assert store.get("WALUSDT")["stop_algo_id"] == 30
+    assert store.get("WALUSDT")["stop_price"] == Decimal("0.0211")
+    assert not any(item["symbol"] == "WALUSDT" for item in client.canceled)
+    assert not any(item.get("symbol") == "WALUSDT" for item in client.placed)
+
+
+def test_scoped_monitor_empty_symbol_set_is_a_noop(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient()
+    assert PositionManager(store).monitor(client, symbols=set()) == []
+    assert client.placed == []
+    assert client.canceled == []
+    assert client.closed == []

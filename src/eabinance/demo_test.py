@@ -18,8 +18,67 @@ from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
 
 
+def _active_positions(positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        row for row in positions
+        if Decimal(str(row.get("positionAmt", "0"))) != 0
+    ]
+
+
+def _validate_position_protection(
+    positions: list[dict[str, Any]], algo_orders: list[dict[str, Any]],
+) -> None:
+    """Fail closed unless every open position has correctly sided close-all SL and TP."""
+    active = _active_positions(positions)
+    by_symbol = {str(row.get("symbol")): row for row in active}
+    allowed_types = {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+
+    for order in algo_orders:
+        symbol = str(order.get("symbol", ""))
+        position = by_symbol.get(symbol)
+        if position is None:
+            raise ExecutionError(
+                f"Unassociated Algo Order for {symbol or 'unknown symbol'} blocks Demo execution."
+            )
+        amount = Decimal(str(position.get("positionAmt", "0")))
+        closing_side = "SELL" if amount > 0 else "BUY"
+        order_type = str(order.get("orderType", order.get("type", ""))).upper()
+        if (
+            order_type not in allowed_types
+            or str(order.get("side", "")).upper() != closing_side
+            or order.get("algoStatus", "NEW") != "NEW"
+            or not api_bool(order.get("closePosition"))
+        ):
+            raise ExecutionError(
+                f"{symbol} has an unrecognized or incorrectly sided Algo Order; "
+                "existing protection will not be modified."
+            )
+
+    for position in active:
+        symbol = str(position.get("symbol", ""))
+        amount = Decimal(str(position.get("positionAmt", "0")))
+        closing_side = "SELL" if amount > 0 else "BUY"
+        matching = [
+            order for order in algo_orders
+            if order.get("symbol") == symbol
+            and str(order.get("side", "")).upper() == closing_side
+            and order.get("algoStatus", "NEW") == "NEW"
+            and api_bool(order.get("closePosition"))
+        ]
+        types = {
+            str(order.get("orderType", order.get("type", ""))).upper()
+            for order in matching
+        }
+        missing = allowed_types - types
+        if missing:
+            raise ExecutionError(
+                f"{symbol} existing position lacks protective Algo Orders: "
+                f"{sorted(missing)}. No new order will be submitted."
+            )
+
+
 def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
-    """Open at most max_orders positions on a clean Demo account."""
+    """Open at most max_orders new positions within the remaining Demo capacity."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
         raise TypeError("max_orders must be an integer.")
     if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
@@ -36,23 +95,57 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
     positions = account.get("positions")
     if not isinstance(positions, list):
         raise ExecutionError("Account response is missing positions.")
-    if count_open_positions(positions) != 0:
-        raise ExecutionError("Maximum-capacity test requires zero existing open positions.")
-    if client.open_orders():
-        raise ExecutionError("Maximum-capacity test requires zero existing regular orders.")
-    if client.open_algo_orders():
-        raise ExecutionError("Maximum-capacity test requires zero existing Algo Orders.")
+    open_position_count = count_open_positions(positions)
+    if open_position_count > MAX_OPEN_POSITIONS:
+        raise ExecutionError(
+            f"Account already has {open_position_count} positions, above the "
+            f"configured cap of {MAX_OPEN_POSITIONS}."
+        )
+    regular_orders = client.open_orders()
+    if not isinstance(regular_orders, list):
+        raise ExecutionError("Open regular-order response is invalid.")
+    if regular_orders:
+        raise ExecutionError(
+            "Open regular orders must be reconciled before the Demo capacity test."
+        )
+    existing_algos = client.open_algo_orders()
+    if not isinstance(existing_algos, list):
+        raise ExecutionError("Open Algo Order response is invalid.")
+    _validate_position_protection(positions, existing_algos)
+
+    available_slots = MAX_OPEN_POSITIONS - open_position_count
+    order_budget = min(max_orders, available_slots)
+    if order_budget == 0:
+        raise ExecutionError("No free position slots remain; no MARKET order will be submitted.")
 
     print(
-        f"[2/4] Account is clean. Scanning all eligible symbols for up to "
-        f"{max_orders} M5/M15 candidates...",
+        f"[2/4] Existing positions and their protective orders verified. "
+        f"Scanning all eligible symbols for up to {order_budget} free slots...",
         flush=True,
     )
     report = scan_market(client)
     candidates = report.get("selected_candidates")
     if not isinstance(candidates, list):
         raise ExecutionError("Market scan did not return a valid selected candidate list.")
-    candidates = candidates[:max_orders]
+    occupied_symbols = {
+        str(row.get("symbol")) for row in _active_positions(positions)
+    }
+    algo_symbols = {str(order.get("symbol")) for order in existing_algos}
+    seen_symbols: set[str] = set()
+    eligible_candidates: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        symbol = candidate.get("symbol")
+        if not isinstance(symbol, str) or not symbol:
+            continue
+        if symbol in occupied_symbols or symbol in algo_symbols or symbol in seen_symbols:
+            continue
+        seen_symbols.add(symbol)
+        eligible_candidates.append(candidate)
+        if len(eligible_candidates) >= order_budget:
+            break
+    candidates = eligible_candidates
     print(
         f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols; "
         f"{len(candidates)} candidate slots selected.",
@@ -64,8 +157,9 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
             "status": "NO_SIGNAL",
             "order_submitted": False,
             "symbols_scanned": report.get("symbols_scanned"),
-            "open_position_count": 0,
+            "open_position_count": open_position_count,
             "max_open_positions": MAX_OPEN_POSITIONS,
+            "remaining_position_slots": available_slots,
             "max_orders_requested": max_orders,
         }
 
@@ -78,37 +172,60 @@ def run_demo_test(client: Any, max_orders: int = 1) -> dict[str, Any]:
 
     # Reconcile all fills together. This runs only after the executor has
     # attached and persisted each position's initial protective stop.
-    active_positions = [
-        row for row in client.position_risk()
-        if Decimal(str(row.get("positionAmt", "0"))) != 0
-    ]
+    risk_rows = client.position_risk()
+    if not isinstance(risk_rows, list):
+        raise ExecutionError("Position-risk response is invalid after execution.")
+    active_positions = _active_positions(risk_rows)
     if len(active_positions) > MAX_OPEN_POSITIONS:
         raise ExecutionError(
             f"Account reports {len(active_positions)} open positions, above the "
             f"configured cap of {MAX_OPEN_POSITIONS}."
         )
 
-    trailing = PositionManager().monitor(client) if active_positions else []
+    _validate_position_protection(risk_rows, client.open_algo_orders())
+    filled_symbols = {
+        str(item["symbol"])
+        for item in executions
+        if item.get("status") in {
+            "FILLED_AND_PROTECTED",
+            "PARTIALLY_FILLED_AND_PROTECTED",
+        }
+        and item.get("symbol")
+    }
+    # The trailing manager is explicitly scoped to positions opened by this run.
+    # Pre-existing positions and their Algo Orders are never inspected for mutation.
+    trailing = (
+        PositionManager().monitor(client, symbols=filled_symbols)
+        if filled_symbols else []
+    )
+
+    final_risk_rows = client.position_risk()
+    if not isinstance(final_risk_rows, list):
+        raise ExecutionError("Final position-risk response is invalid.")
+    active_positions = _active_positions(final_risk_rows)
+    if len(active_positions) > MAX_OPEN_POSITIONS:
+        raise ExecutionError("Final account position count exceeds the configured cap.")
+    final_algos = client.open_algo_orders()
+    _validate_position_protection(final_risk_rows, final_algos)
     verified: list[dict[str, Any]] = []
     for position in active_positions:
         symbol = str(position["symbol"])
-        active_algos = client.open_algo_orders(symbol)
-        confirmed_types = {
-            str(order.get("orderType", order.get("type", ""))).upper()
-            for order in active_algos
-            if order.get("algoStatus", "NEW") == "NEW"
+        amount = Decimal(str(position.get("positionAmt", "0")))
+        side = "SELL" if amount > 0 else "BUY"
+        matching = [
+            order for order in final_algos
+            if order.get("symbol") == symbol
+            and str(order.get("side", "")).upper() == side
+            and order.get("algoStatus", "NEW") == "NEW"
             and api_bool(order.get("closePosition"))
-        }
-        missing = {"STOP_MARKET", "TAKE_PROFIT_MARKET"} - confirmed_types
-        if missing:
-            raise ExecutionError(
-                f"{symbol} position is open but protective Algo Orders are missing: "
-                f"{sorted(missing)}. Immediate review is required."
-            )
+        ]
         verified.append({
             "symbol": symbol,
             "positionAmt": str(position.get("positionAmt")),
-            "protective_orders": ["STOP_MARKET", "TAKE_PROFIT_MARKET"],
+            "protective_orders": sorted({
+                str(order.get("orderType", order.get("type", ""))).upper()
+                for order in matching
+            }),
         })
 
     filled = [
