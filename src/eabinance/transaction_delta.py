@@ -320,7 +320,8 @@ class TransactionVolumeDelta:
         # trades were omitted from this window, including intervals before
         # the first trade. Older databases without this field remain
         # conservative and start coverage at their first stored trade.
-        cvd_start_time_ms = reconciled_from or first_trade_time_ms
+        coverage_start_ms = reconciled_from or first_trade_time_ms
+        cvd_start_time_ms = coverage_start_ms - (coverage_start_ms % width)
 
         # A missing aggregate-trade bucket is a genuine zero-trade interval,
         # not a missing data interval: REST reconciliation has already proven
