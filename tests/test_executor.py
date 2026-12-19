@@ -112,6 +112,23 @@ def test_market_candidate_fills_and_gets_both_protective_orders():
 
 
 
+def test_unknown_market_submission_reconciles_and_closes_live_exposure():
+    class UnknownSubmissionClient(FakeClient):
+        def place_market_order(self, **kwargs):
+            self.posts.append(("MARKET", kwargs))
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+        def query_order(self, symbol, order_id=None, client_order_id=None):
+            raise BinanceAPIError("order lookup temporarily unavailable")
+
+    client = UnknownSubmissionClient()
+    with pytest.raises(ExecutionError, match="exchange position was reconciled"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+
+
 def test_partial_market_fill_is_protected_instead_of_left_open():
     class PartialFillClient(FakeClient):
         def place_market_order(self, **kwargs):
