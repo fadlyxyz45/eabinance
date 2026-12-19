@@ -11,6 +11,8 @@ from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_or
 from eabinance.market_memory import MarketBehaviorMemory
 
 KLINE_LIMIT = 13  # 12 completed candles plus the currently forming candle.
+MAX_M5_CANDLE_AGE_MS = 600_000
+MAX_M15_CANDLE_AGE_MS = 1_800_000
 
 
 def eligible_usdm_symbols(exchange_info: dict[str, Any]) -> list[str]:
@@ -44,6 +46,14 @@ def scan_market(
     A public API failure aborts the scan instead of silently reporting a partial
     market scan as complete. This function never submits or changes an order.
     """
+    server_clock = client.server_time()
+    try:
+        server_time_ms = int(server_clock["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Binance server time is missing or invalid; refusing stale-data assessment.") from None
+    if server_time_ms <= 0:
+        raise ValueError("Binance server time is invalid; refusing stale-data assessment.")
+
     info = client.exchange_info()
     symbols = eligible_usdm_symbols(info)
     account = client.account()
@@ -56,13 +66,31 @@ def scan_market(
     rejected = 0
     invalid_candle_symbols: list[str] = []
     market_memory_errors: list[str] = []
+    stale_candle_symbols: list[str] = []
     for symbol in symbols:
         m5_rows = client.klines(symbol, "5m", KLINE_LIMIT)
         m15_rows = client.klines(symbol, "15m", KLINE_LIMIT)
         if len(m5_rows) < KLINE_LIMIT or len(m15_rows) < KLINE_LIMIT:
             rejected += 1
             continue
-        # Exclude the current, incomplete candle on both timeframes.
+        # Exclude the current, incomplete candle and reject stale/future data.
+        try:
+            m5_close_time = int(m5_rows[-2][6])
+            m15_close_time = int(m15_rows[-2][6])
+        except (IndexError, TypeError, ValueError):
+            rejected += 1
+            invalid_candle_symbols.append(symbol)
+            continue
+        m5_age = server_time_ms - m5_close_time
+        m15_age = server_time_ms - m15_close_time
+        if (
+            m5_age < 0 or m15_age < 0
+            or m5_age > MAX_M5_CANDLE_AGE_MS
+            or m15_age > MAX_M15_CANDLE_AGE_MS
+        ):
+            rejected += 1
+            stale_candle_symbols.append(symbol)
+            continue
         try:
             m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=min_delta_ratio)
             m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=min_delta_ratio)
@@ -109,6 +137,7 @@ def scan_market(
         "signals_found": len(candidates),
         "signals_rejected_or_unaligned": rejected,
         "invalid_candle_symbols": invalid_candle_symbols,
+        "stale_candle_symbols": stale_candle_symbols,
         "market_memory_errors": market_memory_errors,
         "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
