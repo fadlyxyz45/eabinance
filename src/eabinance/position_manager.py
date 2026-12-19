@@ -139,13 +139,47 @@ class PositionManager:
 
     @staticmethod
     def _emergency_close(client: Any, symbol: str, amount: Decimal) -> None:
+        """Submit one reduce-only close and verify the exchange reports the symbol flat."""
         if amount == 0:
             return
-        client.close_market_position(
-            symbol=symbol, side="SELL" if amount > 0 else "BUY",
-            quantity=format(abs(amount), "f"),
-            client_order_id=f"trailclose-{uuid4().hex[:20]}",
-        )
+
+        submission_error: Exception | None = None
+        try:
+            client.close_market_position(
+                symbol=symbol, side="SELL" if amount > 0 else "BUY",
+                quantity=format(abs(amount), "f"),
+                client_order_id=f"trailclose-{uuid4().hex[:20]}",
+            )
+        except Exception as exc:
+            # A transport/API error can leave the submission outcome uncertain.
+            # Never retry; reconcile the live position first.
+            submission_error = exc
+
+        try:
+            remaining = next(
+                (
+                    row for row in client.position_risk()
+                    if row.get("symbol") == symbol
+                    and Decimal(str(row.get("positionAmt", "0"))) != 0
+                ),
+                None,
+            )
+        except Exception as exc:
+            raise ExecutionError(
+                f"{symbol} emergency-close outcome could not be verified; "
+                "manual exchange reconciliation is required."
+            ) from exc
+
+        if remaining is not None:
+            remaining_amount = Decimal(str(remaining.get("positionAmt", "0")))
+            detail = (
+                f"; submission_error={type(submission_error).__name__}"
+                if submission_error is not None else ""
+            )
+            raise ExecutionError(
+                f"{symbol} emergency close did not flatten the exchange position; "
+                f"positionAmt={remaining_amount}{detail}. Manual intervention required."
+            )
 
     def monitor(self, client: Any) -> list[dict[str, Any]]:
         mode = client.position_mode()
