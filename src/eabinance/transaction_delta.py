@@ -199,6 +199,31 @@ class TransactionVolumeDelta:
                 (symbol, through_ms, last_aggregate_id, through_ms),
             )
 
+    def reconciliation_bounds(self, symbol: str) -> dict[str, int] | None:
+        """Return stored ID bounds and reconciliation progress for one symbol."""
+        with self._connect() as db:
+            bounds = db.execute(
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*)
+                   FROM agg_trade WHERE symbol=?""", (symbol,)
+            ).fetchone()
+            progress = db.execute(
+                """SELECT reconciled_through_ms FROM stream_state WHERE symbol=?""",
+                (symbol,),
+            ).fetchone()
+            gaps = db.execute(
+                "SELECT COUNT(*) FROM unresolved_gap WHERE symbol=?", (symbol,)
+            ).fetchone()[0]
+        first_id, last_id, count = bounds
+        if first_id is None:
+            return None
+        return {
+            "first_id": int(first_id),
+            "last_id": int(last_id),
+            "count": int(count),
+            "reconciled_through_ms": int(progress[0]) if progress else 0,
+            "unresolved_gaps": int(gaps),
+        }
+
     def aggregate(self, symbol: str, interval: str, *, now_ms: int | None = None,
                   grace_ms: int = 2_000) -> list[dict[str, Any]]:
         """Return closed bars; only reconciled, gap-free bars are VALID."""
