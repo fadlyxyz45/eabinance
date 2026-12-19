@@ -242,13 +242,21 @@ class PositionManager:
             if state is None:
                 best = max(entry, mark) if direction == "LONG" else min(entry, mark)
             else:
-                best = state["best_price"]
+                # Stored best_price may have the same harmless serialization
+                # precision difference as entry_price. Normalize it to at least
+                # break-even without inventing favorable movement.
+                best = (
+                    max(state["best_price"], entry)
+                    if direction == "LONG"
+                    else min(state["best_price"], entry)
+                )
 
             # Persist the selected live stop before cleaning up older duplicates.
             # If cancellation fails, the next cycle can safely repeat reconciliation.
             if (
                 state is None
                 or state["entry_price"] != entry
+                or state["best_price"] != best
                 or state["stop_algo_id"] != stop_id
                 or state["stop_price"] != stop_price
             ):
