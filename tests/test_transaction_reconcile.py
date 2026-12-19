@@ -212,6 +212,15 @@ def test_existing_legacy_store_bootstraps_recent_window_and_recovers_legacy_gap(
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", trade(100, 100_000))
     store.ingest("BTCUSDT", trade(102, 200_000))
+    # Simulate a pre-migration database: only the stream-level gap flag
+    # existed, so reopening the store must materialize an unbounded sentinel.
+    with store._connect() as db:
+        db.execute("DELETE FROM unresolved_gap WHERE symbol=?", ("BTCUSDT",))
+        db.execute(
+            "UPDATE stream_state SET gap_detected=1 WHERE symbol=?",
+            ("BTCUSDT",),
+        )
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     client = FakeAggTradeClient([
         trade(100, 100_000), trade(101, 150_000), trade(102, 200_000),
     ])
