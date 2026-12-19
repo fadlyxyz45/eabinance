@@ -407,75 +407,103 @@ class TransactionVolumeDelta:
             "unresolved_gaps": int(gaps),
         }
 
-    def aggregate(self, symbol: str, interval: str, *, now_ms: int | None = None,
-                  grace_ms: int = 2_000) -> list[dict[str, Any]]:
-        """Return closed bars; only reconciled, gap-free bars are VALID."""
+    def aggregate(
+        self, symbol: str, interval: str, *, now_ms: int | None = None,
+        grace_ms: int = 2_000, max_bars: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return closed bars; only reconciled, gap-free bars are VALID.
+
+        max_bars bounds the time range read from SQLite. Signal generation
+        needs only its latest 12-bar window, so callers should request that
+        window rather than repeatedly loading the symbol's full lifetime.
+        CVD is relative to the first returned bar when a bounded window is used.
+        """
         if interval not in BAR_MS:
             raise ValueError("interval must be 5m or 15m")
-        if grace_ms < 0:
-            raise ValueError("grace_ms cannot be negative")
+        if isinstance(grace_ms, bool) or not isinstance(grace_ms, int) or grace_ms < 0:
+            raise ValueError("grace_ms must be a non-negative integer")
+        if max_bars is not None and (
+            isinstance(max_bars, bool) or not isinstance(max_bars, int) or max_bars < 1
+        ):
+            raise ValueError("max_bars must be a positive integer")
         now = int(time.time() * 1000) if now_ms is None else now_ms
+        if isinstance(now, bool) or not isinstance(now, int) or now <= 0:
+            raise ValueError("now_ms must be a positive integer")
         width = BAR_MS[interval]
         with self._connect() as db:
             state = db.execute(
                 """SELECT last_event_time_ms, reconciled_through_ms, reconciled_from_ms
                    FROM stream_state WHERE symbol=?""", (symbol,)
             ).fetchone()
+            if state is None:
+                return []
+            _, reconciled, reconciled_from = state
+            first_trade_time_ms, latest_trade_time_ms = db.execute(
+                """SELECT MIN(trade_time_ms), MAX(trade_time_ms)
+                   FROM agg_trade WHERE symbol=?""", (symbol,)
+            ).fetchone()
+            if first_trade_time_ms is None:
+                return []
+
+            certified_cutoff = min(now - grace_ms, reconciled)
+            certified_last_start = (certified_cutoff // width) * width - width
+            observed_last_start = (latest_trade_time_ms // width) * width
+            wall_clock_last_start = ((now - grace_ms) // width) * width - width
+            last_closed_start = min(
+                max(certified_last_start, observed_last_start), wall_clock_last_start
+            )
+            coverage_start = (
+                reconciled_from - (reconciled_from % width)
+                if reconciled_from else first_trade_time_ms - (first_trade_time_ms % width)
+            )
+            first_start = coverage_start
+            if max_bars is not None:
+                first_start = max(coverage_start, last_closed_start - (max_bars - 1) * width)
+
+            if last_closed_start < first_start:
+                return []
+            window_end = last_closed_start + width
             gaps = db.execute(
                 """SELECT start_time_ms, end_time_ms FROM unresolved_gap
-                   WHERE symbol=?""", (symbol,)
+                   WHERE symbol=? AND start_time_ms < ? AND end_time_ms >= ?""",
+                (symbol, window_end, first_start),
             ).fetchall()
-            rows = db.execute(
-                """SELECT trade_time_ms, quantity, buyer_is_maker FROM agg_trade
-                   WHERE symbol=? ORDER BY trade_time_ms, aggregate_id""", (symbol,)
-            ).fetchall()
-        if state is None:
-            return []
-        _, reconciled, reconciled_from = state
+            if max_bars is None:
+                rows = db.execute(
+                    """SELECT trade_time_ms, quantity, buyer_is_maker FROM agg_trade
+                       WHERE symbol=? ORDER BY trade_time_ms, aggregate_id""", (symbol,)
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """SELECT trade_time_ms, quantity, buyer_is_maker FROM agg_trade
+                       WHERE symbol=? AND trade_time_ms>=? AND trade_time_ms<?
+                       ORDER BY trade_time_ms, aggregate_id""",
+                    (symbol, first_start, window_end),
+                ).fetchall()
+
         buckets: dict[int, dict[str, Decimal]] = {}
         for timestamp, quantity_text, maker in rows:
             start = timestamp - (timestamp % width)
             bucket = buckets.setdefault(start, {"buy": Decimal(0), "sell": Decimal(0)})
             # Binance m=true: buyer is maker, therefore seller was taker.
             bucket["sell" if maker else "buy"] += Decimal(quantity_text)
-        result = []
+
+        # In bounded mode CVD is intentionally rebased to the first returned
+        # candle. Its relative change is sufficient for the 12-bar signal and
+        # avoids scanning or retaining lifetime transaction history.
+        cvd_start_time_ms = first_start if max_bars is not None else coverage_start
         cumulative_delta = Decimal(0)
-        first_trade_time_ms = min((row[0] for row in rows), default=None)
-        if first_trade_time_ms is None:
-            return result
-        # A successful bounded REST bootstrap certifies that no aggregate
-        # trades were omitted from this window, including intervals before
-        # the first trade. Older databases without this field remain
-        # conservative and start coverage at their first stored trade.
-        if reconciled_from:
-            cvd_start_time_ms = reconciled_from - (reconciled_from % width)
-        else:
-            cvd_start_time_ms = first_trade_time_ms
-
-        # A missing aggregate-trade bucket is a genuine zero-trade interval,
-        # not a missing data interval: REST reconciliation has already proven
-        # continuity of every aggregate ID through the certified cutoff.
-        # Materialize those empty intervals so illiquid symbols can still have
-        # a contiguous time series without fabricating volume or delta.
-        certified_cutoff = min(now - grace_ms, reconciled)
-        certified_last_start = (certified_cutoff // width) * width - width
-        observed_last_start = max(buckets)
-        # Keep observed-but-unreconciled bars in the output as INVALID. They
-        # must remain visible to diagnostics and gap detection, not disappear.
-        last_closed_start = max(certified_last_start, observed_last_start)
-        wall_clock_last_start = (now - grace_ms) // width * width - width
-        last_closed_start = min(last_closed_start, wall_clock_last_start)
-        first_start = cvd_start_time_ms - (cvd_start_time_ms % width)
-        if last_closed_start < first_start:
-            return result
-
+        result = []
         for start in range(first_start, last_closed_start + 1, width):
             end = start + width
             values = buckets.get(start, {"buy": Decimal(0), "sell": Decimal(0)})
             buy, sell = values["buy"], values["sell"]
             total = buy + sell
-            overlaps_gap = any(gap_start < end and gap_end >= start for gap_start, gap_end in gaps)
-            valid = end <= reconciled and not overlaps_gap
+            overlaps_gap = any(
+                gap_start < end and gap_end >= start for gap_start, gap_end in gaps
+            )
+            coverage_complete = not reconciled_from or start >= reconciled_from
+            valid = end <= reconciled and not overlaps_gap and coverage_complete
             cumulative_delta += buy - sell
             result.append({
                 "symbol": symbol, "interval": interval,
@@ -486,7 +514,10 @@ class TransactionVolumeDelta:
                 "cvd_base": str(cumulative_delta),
                 "cvd_start_time_ms": cvd_start_time_ms,
                 "status": "VALID" if valid else "INVALID",
-                "reason": None if valid else "gap_overlap" if overlaps_gap else "unreconciled",
+                "reason": (
+                    None if valid else "gap_overlap" if overlaps_gap
+                    else "partial_coverage" if not coverage_complete else "unreconciled"
+                ),
             })
         return result
 
