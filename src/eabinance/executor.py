@@ -54,6 +54,15 @@ def _position_for_symbol(positions: list[dict[str, Any]], symbol: str) -> dict[s
     )
 
 
+def _positive_response_decimal(value: Any) -> Decimal | None:
+    """Parse a finite positive decimal from an exchange response."""
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() and number > 0 else None
+
+
 def _validate_trigger_against_mark(
     client: BinanceDemoReadOnlyClient,
     *,
@@ -197,42 +206,69 @@ def execute_candidate(
             ) from None
 
     order_status = str(entry.get("status", "UNKNOWN")).upper()
-    try:
-        executed_quantity = Decimal(str(entry.get("executedQty", "0")))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ExecutionError(f"{symbol} MARKET order returned an invalid executed quantity.") from None
-    if not executed_quantity.is_finite() or executed_quantity <= 0:
-        raise ExecutionError(f"{symbol} MARKET order did not confirm any valid fill.")
+    executed_quantity = _positive_response_decimal(entry.get("executedQty"))
+    if executed_quantity is None:
+        # An incomplete/malformed order response is not proof that no fill occurred.
+        # Try one read-only order reconciliation, then close any live exposure found.
+        try:
+            if entry.get("orderId") is not None:
+                reconciled_entry = client.query_order(
+                    symbol, order_id=int(entry["orderId"])
+                )
+            else:
+                reconciled_entry = client.query_order(
+                    symbol, client_order_id=client_order_id
+                )
+            entry = reconciled_entry
+            order_status = str(entry.get("status", "UNKNOWN")).upper()
+            executed_quantity = _positive_response_decimal(entry.get("executedQty"))
+        except Exception:
+            executed_quantity = None
+    if executed_quantity is None:
+        try:
+            _emergency_close(client, symbol)
+        except Exception as close_exc:
+            raise ExecutionError(
+                f"{symbol} MARKET fill quantity is invalid and any live exposure "
+                "could not be safely closed; immediate manual reconciliation required."
+            ) from close_exc
+        raise ExecutionError(
+            f"{symbol} MARKET order did not confirm a valid fill quantity; "
+            "exchange position state was reconciled and the order must not be retried blindly."
+        )
 
     # Any positive fill must receive protective orders, even if Binance reports
     # PARTIALLY_FILLED or another terminal status after a partial execution.
     # Never leave an already-open quantity unprotected merely because the
     # requested quantity was not completely filled.
 
-    fill_price = Decimal(str(entry.get("avgPrice", "0")))
-    if fill_price <= 0:
+    fill_price = _positive_response_decimal(entry.get("avgPrice"))
+    if fill_price is None:
         try:
-            fill_price = Decimal(str(client.query_order(symbol, order_id=int(entry["orderId"]))["avgPrice"]))
-        except Exception as exc:
-            try:
-                _emergency_close(client, symbol)
-            except Exception as close_exc:
-                raise ExecutionError(
-                    f"{symbol} fill price unavailable and emergency close failed; "
-                    "position may remain unprotected."
-                ) from close_exc
-            raise ExecutionError(
-                f"{symbol} fill price unavailable; emergency close was submitted."
-            ) from exc
-    if fill_price <= 0:
+            if entry.get("orderId") is not None:
+                reconciled_entry = client.query_order(
+                    symbol, order_id=int(entry["orderId"])
+                )
+            else:
+                reconciled_entry = client.query_order(
+                    symbol, client_order_id=client_order_id
+                )
+            entry = reconciled_entry
+            fill_price = _positive_response_decimal(entry.get("avgPrice"))
+        except Exception:
+            fill_price = None
+    if fill_price is None:
         try:
             _emergency_close(client, symbol)
         except Exception as close_exc:
             raise ExecutionError(
-                f"{symbol} fill price is invalid and emergency close failed; "
-                "position may remain unprotected."
+                f"{symbol} fill price is invalid or unavailable and emergency close "
+                "could not be verified; immediate manual intervention required."
             ) from close_exc
-        raise ExecutionError(f"{symbol} fill price is invalid; emergency close was submitted.")
+        raise ExecutionError(
+            f"{symbol} fill price is invalid or unavailable; any live position "
+            "was reconciled and the order must not be retried blindly."
+        )
 
     sl_order: dict[str, Any] | None = None
     tp_order: dict[str, Any] | None = None
