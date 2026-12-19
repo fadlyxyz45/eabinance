@@ -23,7 +23,22 @@ class PositionStateStore:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path or os.getenv("POSITION_STATE_DB", ".runtime/position_state.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
+        self._initialize_database()
+
+    def _connect(self) -> sqlite3.Connection:
+        # SQLite's native busy handler waits for concurrent writers without
+        # replaying a transaction whose commit outcome could be ambiguous.
+        db = sqlite3.connect(self.path, timeout=30)
+        db.execute("PRAGMA busy_timeout=30000")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def _initialize_database(self) -> None:
+        # Set WAL once during store initialization. Reissuing journal_mode=WAL
+        # on every connection can itself contend with active readers/writers.
+        db = self._connect()
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS position_state (
                     symbol TEXT PRIMARY KEY,
@@ -34,12 +49,9 @@ class PositionStateStore:
                     stop_price TEXT NOT NULL
                 )"""
             )
-
-    def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10)
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=FULL")
-        return db
+            db.commit()
+        finally:
+            db.close()
 
     @contextmanager
     def _db(self):
