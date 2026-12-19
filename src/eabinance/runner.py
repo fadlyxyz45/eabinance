@@ -107,10 +107,21 @@ def main() -> int:
                 }
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
-                    report["execution_results"] = execute_candidates(
-                        client, report["ranked_candidates"]
+                    transaction_signals_only = (
+                        report.get("signal_source") == "RECONCILED_AGGTRADES"
+                        and all(
+                            candidate.get("signal_source") == "RECONCILED_AGGTRADES"
+                            for candidate in report["ranked_candidates"]
+                        )
                     )
-                    report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
+                    if transaction_signals_only:
+                        report["execution_results"] = execute_candidates(
+                            client, report["ranked_candidates"]
+                        )
+                        report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
+                    else:
+                        report["execution_results"] = []
+                        report["execution"] = "BLOCKED - TRANSACTION DATA NOT VERIFIED"
                     report["execution_mode"] = "MARKET - DEMO ONLY"
                 else:
                     report["execution"] = "NOT CALLED - READ ONLY"
