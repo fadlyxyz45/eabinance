@@ -483,7 +483,7 @@ class PositionManager:
                 or isinstance(new_id, bool)
                 or not isinstance(new_id, int)
                 or new_id <= 0
-                or replacement.get("clientAlgoId", client_algo_id) != client_algo_id
+                or replacement.get("clientAlgoId") not in (None, client_algo_id)
             ):
                 raise ExecutionError(
                     f"{symbol} replacement STOP_MARKET was not exchange-confirmed; old stop retained."
