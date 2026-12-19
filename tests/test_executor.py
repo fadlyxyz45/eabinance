@@ -135,6 +135,44 @@ def test_partial_market_fill_is_protected_instead_of_left_open():
         "MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET"
     ]
 
+def test_invalid_market_fill_quantity_reconciles_and_closes_live_exposure():
+    class InvalidQuantityClient(FakeClient):
+        def place_market_order(self, **kwargs):
+            self.posts.append(("MARKET", kwargs))
+            return {
+                "orderId": 3,
+                "status": "FILLED",
+                "executedQty": "NaN",
+                "avgPrice": "100",
+            }
+
+    client = InvalidQuantityClient()
+    with pytest.raises(ExecutionError, match="did not confirm a valid fill quantity"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+
+
+def test_invalid_market_fill_price_reconciles_and_closes_live_exposure():
+    class InvalidPriceClient(FakeClient):
+        def place_market_order(self, **kwargs):
+            self.posts.append(("MARKET", kwargs))
+            return {
+                "orderId": 4,
+                "status": "FILLED",
+                "executedQty": "5",
+                "avgPrice": "NaN",
+            }
+
+    client = InvalidPriceClient()
+    with pytest.raises(ExecutionError, match="fill price is invalid or unavailable"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+
+
 def test_global_three_position_cap_prevents_market_order():
     client = FakeClient(positions=[
         {"symbol": "AUSDT", "positionAmt": "1"},
