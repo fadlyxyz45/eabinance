@@ -216,6 +216,16 @@ class BinanceDemoReadOnlyClient:
             raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
         return self._get_list("/fapi/v1/symbolConfig", {"symbol": symbol}, signed=True)
 
+    def set_leverage(self, *, symbol: str, leverage: int) -> dict[str, Any]:
+        """Set the configured leverage for one USD-M Futures symbol."""
+        if not symbol or not symbol.isalnum() or symbol != symbol.upper():
+            raise ValueError("symbol must be an uppercase alphanumeric Binance symbol.")
+        if isinstance(leverage, bool) or not isinstance(leverage, int) or not 1 <= leverage <= 125:
+            raise ValueError("leverage must be an integer between 1 and 125.")
+        return self._post_json(
+            "/fapi/v1/leverage", {"symbol": symbol, "leverage": leverage}
+        )
+
     def commission_rate(self, symbol: str) -> dict[str, Any]:
         return self._get("/fapi/v1/commissionRate", {"symbol": symbol}, signed=True)
 
