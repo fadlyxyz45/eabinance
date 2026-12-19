@@ -275,3 +275,50 @@ def test_reconciliation_rejects_regressing_aggregate_trade_timestamps(tmp_path):
         )
 
     assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+
+
+def test_full_reconciliation_keeps_websocket_cursor_at_last_trade_not_cutoff(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(10, 100_000), source="rest")
+    store.mark_reconciled(
+        "BTCUSDT", through_ms=200_000, last_aggregate_id=10
+    )
+
+    assert store.ingest("BTCUSDT", payload(11, 150_000), source="websocket")
+    with store._connect() as db:
+        cursor = db.execute(
+            "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+    assert cursor == (11, 150_000)
+
+
+def test_bounded_reconciliation_advances_websocket_cursor_to_rest_snapshot(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(100, 100_000))
+    store.ingest("BTCUSDT", payload(102, 200_000))
+    with store._connect() as db:
+        db.execute(
+            """INSERT INTO unresolved_gap
+               (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+               VALUES (?, ?, ?, ?, ?)""",
+            ("BTCUSDT", 0, 0, 0, 9223372036854775807),
+        )
+
+    store.ingest("BTCUSDT", payload(103, 1_400_000), source="rest")
+    store.mark_reconciled_window(
+        "BTCUSDT", from_ms=900_000, through_ms=1_500_000,
+        first_aggregate_id=103, last_aggregate_id=103,
+    )
+
+    assert store.ingest("BTCUSDT", payload(104, 1_450_000), source="websocket")
+    with store._connect() as db:
+        cursor = db.execute(
+            "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+        gaps = db.execute(
+            "SELECT COUNT(*) FROM unresolved_gap WHERE symbol=?", ("BTCUSDT",)
+        ).fetchone()[0]
+    assert cursor == (104, 1_450_000)
+    assert gaps == 1
