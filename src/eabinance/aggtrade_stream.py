@@ -106,7 +106,7 @@ class AggregateTradeStream:
                 with self._lock:
                     self._app = app
                 app.run_forever(ping_interval=120, ping_timeout=30)
-            except Exception as exc:  # transport libraries expose varied exceptions
+            except (websocket.WebSocketException, OSError, RuntimeError, TypeError, ValueError) as exc:
                 self._on_error(app, exc)
             finally:
                 with self._lock:
