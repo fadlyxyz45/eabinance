@@ -66,8 +66,11 @@ class FakeClient:
 
     def position_risk(self):
         if self.closed:
-            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
-        return [{"symbol": "BTCUSDT", "leverage": "10", "positionAmt": "0.5"}]
+            return [{"symbol": "BTCUSDT", "leverage": "3", "positionAmt": "0", "positionInitialMargin": "0"}]
+        return [{
+            "symbol": "BTCUSDT", "leverage": "3",
+            "positionAmt": "0.5", "positionInitialMargin": "50",
+        }]
 
     def ticker_price(self, symbol):
         return {"symbol": symbol, "price": "100"}
@@ -423,8 +426,111 @@ def test_algo_timeout_reconciliation_falls_back_to_exact_open_algo_list(order_ty
     assert len([item for item in client.posts if item[0] == order_type]) == 1
 
 
+def test_post_fill_margin_above_target_is_partially_reduced():
+    class ExcessMarginClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.position_quantity = Decimal("0.600")
+            self.position_margin = Decimal("60")
+
+        def position_risk(self):
+            return [{
+                "symbol": "BTCUSDT", "leverage": "3",
+                "positionAmt": str(self.position_quantity),
+                "positionInitialMargin": str(self.position_margin),
+            }]
+
+        def close_market_position(self, **kwargs):
+            self.closed.append(kwargs)
+            before = self.position_quantity
+            self.position_quantity -= Decimal(kwargs["quantity"])
+            self.position_margin *= self.position_quantity / before
+            return {"status": "FILLED"}
+
+    client = ExcessMarginClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["margin_reduced"] == "true"
+    assert Decimal(result["actual_margin_usdt"]) <= Decimal("50")
+    assert Decimal(result["post_fill_position_quantity"]) < Decimal("0.600")
+    assert len(client.closed) == 1
+    assert client.closed[0]["side"] == "SELL"
+    assert Decimal(client.closed[0]["quantity"]) == Decimal("0.100")
+    assert client.canceled == []
+
+
+def test_post_fill_margin_at_target_does_not_reduce_position():
+    client = FakeClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["margin_reduced"] == "false"
+    assert result["actual_margin_usdt"] == "50"
+    assert client.closed == []
+
+
+def test_ambiguous_partial_margin_reduction_is_reconciled_without_retry():
+    class LostReductionResponseClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.position_quantity = Decimal("0.600")
+            self.position_margin = Decimal("60")
+            self.queries = []
+
+        def position_risk(self):
+            return [{
+                "symbol": "BTCUSDT", "leverage": "3",
+                "positionAmt": str(self.position_quantity),
+                "positionInitialMargin": str(self.position_margin),
+            }]
+
+        def close_market_position(self, **kwargs):
+            self.closed.append(kwargs)
+            before = self.position_quantity
+            self.position_quantity -= Decimal(kwargs["quantity"])
+            self.position_margin *= self.position_quantity / before
+            raise BinanceAPIError("Binance Demo POST outcome is unknown")
+
+        def query_order(self, symbol, order_id=None, client_order_id=None):
+            self.queries.append((symbol, client_order_id))
+            return {"status": "FILLED", "origClientOrderId": client_order_id}
+
+    client = LostReductionResponseClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["margin_reduced"] == "true"
+    assert len(client.closed) == 1
+    assert len(client.queries) == 1
+    assert client.queries[0][1] == client.closed[0]["client_order_id"]
+
+
+def test_post_fill_margin_reduction_refuses_to_violate_minimum_remaining_quantity():
+    class UnreducibleMarginClient(FakeClient):
+        def exchange_info(self):
+            info = super().exchange_info()
+            info["symbols"][0]["filters"][0]["minQty"] = "0.2"
+            return info
+
+        def position_risk(self):
+            return [{
+                "symbol": "BTCUSDT", "leverage": "3",
+                "positionAmt": "0.3", "positionInitialMargin": "60",
+            }]
+
+    client = UnreducibleMarginClient()
+    with pytest.raises(ExecutionError, match="without violating MARKET quantity filters"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert client.closed == []
+    assert client.canceled == []
+
 def test_execute_candidates_backfills_when_top_ranked_symbol_is_already_open():
     class MultiSymbolClient(FakeClient):
+        def position_risk(self):
+            return [{
+                "symbol": "ETHUSDT", "leverage": "3",
+                "positionAmt": "-0.5", "positionInitialMargin": "50",
+            }]
+
         def exchange_info(self):
             info = super().exchange_info()
             info["symbols"].append({
