@@ -86,6 +86,14 @@ class TransactionVolumeDelta:
                 gap_detected INTEGER NOT NULL DEFAULT 0,
                 reconciled_through_ms INTEGER NOT NULL DEFAULT 0
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS unresolved_gap (
+                symbol TEXT NOT NULL,
+                first_missing_id INTEGER NOT NULL,
+                last_missing_id INTEGER NOT NULL,
+                start_time_ms INTEGER NOT NULL,
+                end_time_ms INTEGER NOT NULL,
+                PRIMARY KEY(symbol, first_missing_id, last_missing_id)
+            )""")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30)
@@ -118,6 +126,16 @@ class TransactionVolumeDelta:
                 # IDs are monotonically increasing per symbol. A gap is not
                 # silently accepted; REST reconciliation must clear it.
                 gap = int(trade.aggregate_id > last_id + 1 or trade.trade_time_ms < last_time)
+                if gap:
+                    db.execute(
+                        """INSERT OR IGNORE INTO unresolved_gap
+                           (symbol, first_missing_id, last_missing_id, start_time_ms, end_time_ms)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (
+                            symbol, last_id + 1, trade.aggregate_id - 1,
+                            min(last_time, trade.trade_time_ms), max(last_time, trade.trade_time_ms),
+                        ),
+                    )
                 db.execute(
                     """UPDATE stream_state SET last_event_time_ms=?,
                     last_aggregate_id=?, gap_detected=MAX(gap_detected, ?)
@@ -161,6 +179,7 @@ class TransactionVolumeDelta:
                 raise ValueError("reconciliation contains missing aggregate trade IDs")
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
+            db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
                     gap_detected,reconciled_through_ms) VALUES(?,?,?,0,?)
@@ -182,16 +201,20 @@ class TransactionVolumeDelta:
         width = BAR_MS[interval]
         with self._connect() as db:
             state = db.execute(
-                """SELECT last_event_time_ms, gap_detected, reconciled_through_ms
+                """SELECT last_event_time_ms, reconciled_through_ms
                    FROM stream_state WHERE symbol=?""", (symbol,)
             ).fetchone()
+            gaps = db.execute(
+                """SELECT start_time_ms, end_time_ms FROM unresolved_gap
+                   WHERE symbol=?""", (symbol,)
+            ).fetchall()
             rows = db.execute(
                 """SELECT trade_time_ms, quantity, buyer_is_maker FROM agg_trade
                    WHERE symbol=? ORDER BY trade_time_ms, aggregate_id""", (symbol,)
             ).fetchall()
         if state is None:
             return []
-        _, gap_detected, reconciled = state
+        _, reconciled = state
         buckets: dict[int, dict[str, Decimal]] = {}
         for timestamp, quantity_text, maker in rows:
             start = timestamp - (timestamp % width)
@@ -206,7 +229,8 @@ class TransactionVolumeDelta:
                 continue
             buy, sell = values["buy"], values["sell"]
             total = buy + sell
-            valid = not bool(gap_detected) and reconciled >= end
+            overlaps_gap = any(gap_start < end and gap_end >= start for gap_start, gap_end in gaps)
+            valid = reconciled >= end and not overlaps_gap
             cumulative_delta += buy - sell
             result.append({
                 "symbol": symbol, "interval": interval,
@@ -216,7 +240,7 @@ class TransactionVolumeDelta:
                 "delta_ratio": str((buy - sell) / total) if total else "0",
                 "cvd_base": str(cumulative_delta),
                 "status": "VALID" if valid else "INVALID",
-                "reason": None if valid else "gap_or_unreconciled",
+                "reason": None if valid else "gap_overlap" if overlaps_gap else "unreconciled",
             })
         return result
 
