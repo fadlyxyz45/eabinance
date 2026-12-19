@@ -9,7 +9,7 @@ def make_bars(interval="5m", *, direction="buy", count=12):
     cvd = Decimal(0)
     for index in range(count):
         buy, sell = (Decimal(60), Decimal(40)) if direction == "buy" else (
-            Decimal("40"), Decimal("60")
+            Decimal(40), Decimal(60)
         )
         cvd += buy - sell
         result.append({
