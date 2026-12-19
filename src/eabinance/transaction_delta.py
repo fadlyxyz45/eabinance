@@ -254,6 +254,68 @@ class TransactionVolumeDelta:
                 (symbol, through_ms, last_aggregate_id, through_ms, coverage_start),
             )
 
+    def mark_reconciled_window(
+        self, symbol: str, *, from_ms: int, through_ms: int,
+        first_aggregate_id: int, last_aggregate_id: int,
+    ) -> None:
+        """Certify a bounded REST snapshot without assuming older rows are complete.
+
+        Only gaps fully covered by the verified time window are removed. The
+        legacy unbounded sentinel is also removed because this snapshot proves
+        continuity throughout the current window; gaps outside it remain.
+        """
+        values = (from_ms, through_ms, first_aggregate_id, last_aggregate_id)
+        if (
+            any(isinstance(value, bool) or not isinstance(value, int) for value in values)
+            or from_ms <= 0 or through_ms < from_ms
+            or first_aggregate_id < 0 or last_aggregate_id < first_aggregate_id
+        ):
+            raise ValueError("bounded reconciliation range is invalid")
+        with self._connect() as db:
+            bounds = db.execute(
+                """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*),
+                          MIN(trade_time_ms), MAX(trade_time_ms)
+                   FROM agg_trade WHERE symbol=? AND trade_time_ms BETWEEN ? AND ?""",
+                (symbol, from_ms, through_ms),
+            ).fetchone()
+            first_id, last_id, row_count, min_time, max_time = bounds
+            expected_count = last_aggregate_id - first_aggregate_id + 1
+            if (
+                first_id != first_aggregate_id or last_id != last_aggregate_id
+                or row_count != expected_count
+                or min_time is None or min_time < from_ms or max_time > through_ms
+            ):
+                raise ValueError("bounded reconciliation does not prove a contiguous stored ID range")
+            db.execute(
+                """DELETE FROM unresolved_gap
+                   WHERE symbol=? AND (
+                       (start_time_ms=0 AND end_time_ms=9223372036854775807)
+                       OR (start_time_ms>=? AND end_time_ms<=?)
+                   )""",
+                (symbol, from_ms, through_ms),
+            )
+            remaining_gaps = db.execute(
+                "SELECT COUNT(*) FROM unresolved_gap WHERE symbol=?", (symbol,)
+            ).fetchone()[0]
+            db.execute(
+                """INSERT INTO stream_state(
+                       symbol,last_event_time_ms,last_aggregate_id,gap_detected,
+                       reconciled_through_ms,reconciled_from_ms
+                   ) VALUES(?,?,?, ?,?,?)
+                   ON CONFLICT(symbol) DO UPDATE SET
+                       reconciled_through_ms=MAX(reconciled_through_ms,excluded.reconciled_through_ms),
+                       reconciled_from_ms=CASE
+                           WHEN reconciled_from_ms=0 THEN excluded.reconciled_from_ms
+                           ELSE MIN(reconciled_from_ms,excluded.reconciled_from_ms)
+                       END,
+                       gap_detected=?
+                """,
+                (
+                    symbol, through_ms, last_aggregate_id, int(bool(remaining_gaps)),
+                    through_ms, from_ms, int(bool(remaining_gaps)),
+                ),
+            )
+
     def reconciliation_bounds(self, symbol: str) -> dict[str, int] | None:
         """Return stored ID bounds and reconciliation progress for one symbol."""
         with self._connect() as db:
@@ -262,7 +324,8 @@ class TransactionVolumeDelta:
                    FROM agg_trade WHERE symbol=?""", (symbol,)
             ).fetchone()
             progress = db.execute(
-                """SELECT reconciled_through_ms FROM stream_state WHERE symbol=?""",
+                """SELECT reconciled_through_ms, reconciled_from_ms
+                   FROM stream_state WHERE symbol=?""",
                 (symbol,),
             ).fetchone()
             gaps = db.execute(
@@ -277,6 +340,7 @@ class TransactionVolumeDelta:
             "count": int(count),
             "last_trade_time_ms": int(last_trade_time_ms),
             "reconciled_through_ms": int(progress[0]) if progress else 0,
+            "reconciled_from_ms": int(progress[1]) if progress else 0,
             "unresolved_gaps": int(gaps),
         }
 
