@@ -473,7 +473,7 @@ def test_ambiguous_partial_margin_reduction_is_reconciled_without_retry():
         def __init__(self):
             super().__init__()
             self.position_quantity = Decimal("0.600")
-            self.position_margin = Decimal("60")
+            self.position_margin = Decimal(60)
             self.queries = []
 
         def position_risk(self):
