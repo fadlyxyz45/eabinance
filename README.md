@@ -7,7 +7,7 @@ Python bot foundation for Binance USD-M Futures Demo.
 - Scans all active USDT perpetual contracts using completed M5 and M15 candles.
 - Uses candle-derived taker-buy volume delta and candle direction only; no extra indicators.
 - Ranks aligned LONG/SHORT signals and observes a global maximum of 3 open positions.
-- Uses 50 USDT margin per position and the leverage already configured on that symbol. The bot never changes leverage.
+- Sets leverage to 3x for each flat symbol immediately before a new entry, confirms Binance accepted 3x, and sizes the order from 50 USDT target initial margin (about 150 USDT notional before quantity-step rounding).
 - Rounds quantity down to LOT_SIZE and validates quantity and minimum-notional filters.
 - When explicitly enabled, submits MARKET entries to the fixed Binance Demo endpoint.
 - After a confirmed fill, calculates SL/TP from the actual average fill, current taker commission, exchange tick size, and completed BTCUSDT M5/M15 volatility expressed as a percentage of BTC price and scaled to the selected contract.
@@ -32,7 +32,7 @@ Each entry is rechecked against the live account position count immediately befo
 
 ## Position sizing
 
-Each new position targets 50 USDT initial margin. Target notional is 50 USDT multiplied by the leverage already configured for the selected pair. Quantity is rounded down to the symbol's LOT_SIZE step and checked against minimum/maximum quantity and minimum notional. Actual margin used can be slightly below 50 USDT after rounding. Three simultaneous positions therefore target at most 150 USDT total initial margin.
+Each new position targets 50 USDT initial margin at a mandatory 3x leverage. Before each entry, the executor sets the selected flat symbol to 3x and verifies Binance's response; if 3x is not confirmed, it blocks the MARKET order. Target notional is 150 USDT before quantity-step rounding. Quantity is rounded down to the symbol's LOT_SIZE step and checked against minimum/maximum quantity and minimum notional. Actual margin used can be slightly below 50 USDT after rounding. Three simultaneous positions therefore target at most 150 USDT total initial margin.
 
 ## SL/TP and trailing stop
 
@@ -93,7 +93,7 @@ The scanner uses Binance Kline taker-buy base volume to estimate delta, with a p
 - The client is pinned to the Binance Demo host; production URLs cannot be configured.
 - Redirects are blocked so API-key headers are not forwarded to another host.
 - Signed request parameters, credentials, and response bodies are not printed in errors.
-- No withdrawal, transfer, or leverage-change methods are implemented.
+- No withdrawal or transfer methods are implemented. The only leverage change is the explicit per-symbol 3x setting immediately before an eligible new entry.
 - A market order is never blindly retried after an ambiguous network result.
 - Treat incomplete scans, API errors, or an emergency-close failure as requiring immediate review.
 - This code does not guarantee profitability or eliminate slippage, funding, liquidity, or exchange outage risks.
