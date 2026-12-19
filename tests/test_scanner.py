@@ -142,6 +142,7 @@ def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
                 bars.append({
                     "status": "VALID",
                     "open_time_ms": 1_000_000 + index * width,
+                    "cvd_start_time_ms": 1_000_000,
                     "taker_buy_base": "60",
                     "taker_sell_base": "40",
                     "cvd_base": str(cvd),
@@ -163,6 +164,7 @@ def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
             return [{
                 "status": "INVALID",
                 "open_time_ms": index * (300_000 if interval == "5m" else 900_000),
+                "cvd_start_time_ms": 0,
                 "taker_buy_base": "60",
                 "taker_sell_base": "40",
                 "cvd_base": "20",
