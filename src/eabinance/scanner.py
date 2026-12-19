@@ -20,7 +20,7 @@ MAX_M15_CANDLE_AGE_MS = 1_800_000
 
 
 def _transaction_bar_rejection_reason(
-    bars: list[dict[str, Any]], interval: str, *, lookback: int = 12
+    bars: list[dict[str, Any]], interval: str, *, now_ms: int, lookback: int = 12
 ) -> str | None:
     """Explain why a transaction-bar window cannot be used for a signal."""
     selected = bars[-lookback:]
@@ -38,6 +38,20 @@ def _transaction_bar_rejection_reason(
     width = 300_000 if interval == "5m" else 900_000
     if any(right - left != width for left, right in itertools.pairwise(starts)):
         return "non_contiguous_bars"
+    close_times = [bar.get("close_time_ms") for bar in selected]
+    if any(
+        isinstance(value, bool) or not isinstance(value, int)
+        or value != start + width
+        for start, value in zip(starts, close_times, strict=True)
+    ):
+        return "invalid_bar_timestamps"
+    latest_close = close_times[-1]
+    age_ms = now_ms - latest_close
+    max_age_ms = MAX_M5_CANDLE_AGE_MS if interval == "5m" else MAX_M15_CANDLE_AGE_MS
+    if age_ms < 0:
+        return "future_bars"
+    if age_ms > max_age_ms:
+        return "stale_bars"
     coverage_start = selected[0].get("cvd_start_time_ms")
     if (
         isinstance(coverage_start, bool)
@@ -117,16 +131,27 @@ def scan_market(
         if transaction_delta is not None:
             m5_bars = transaction_delta.aggregate(symbol, "5m", now_ms=server_time_ms)
             m15_bars = transaction_delta.aggregate(symbol, "15m", now_ms=server_time_ms)
-            m5 = analyze_transaction_bars(m5_bars, "5m", min_delta_ratio=min_delta_ratio)
-            m15 = analyze_transaction_bars(m15_bars, "15m", min_delta_ratio=min_delta_ratio)
+            m5_reason = _transaction_bar_rejection_reason(
+                m5_bars, "5m", now_ms=server_time_ms
+            )
+            m15_reason = _transaction_bar_rejection_reason(
+                m15_bars, "15m", now_ms=server_time_ms
+            )
+            m5 = (
+                None if m5_reason else
+                analyze_transaction_bars(m5_bars, "5m", min_delta_ratio=min_delta_ratio)
+            )
+            m15 = (
+                None if m15_reason else
+                analyze_transaction_bars(m15_bars, "15m", min_delta_ratio=min_delta_ratio)
+            )
             if m5 is None or m15 is None:
                 rejected += 1
                 transaction_data_rejected.append(symbol)
-                for interval, bars, analysis in (
-                    ("5m", m5_bars, m5), ("15m", m15_bars, m15)
+                for interval, reason, analysis in (
+                    ("5m", m5_reason, m5), ("15m", m15_reason, m15)
                 ):
                     if analysis is None:
-                        reason = _transaction_bar_rejection_reason(bars, interval)
                         key = f"{interval}:{reason or 'analysis_rejected'}"
                         transaction_data_rejection_reasons[key] = (
                             transaction_data_rejection_reasons.get(key, 0) + 1
