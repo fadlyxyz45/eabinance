@@ -6,10 +6,14 @@ from eabinance.position_manager import PositionManager, PositionStateStore, _rou
 
 
 class FakeManagerClient:
-    def __init__(self, *, mark="110", stop="95", fail_cancel=False, fail_replace=False):
+    def __init__(
+        self, *, mark="110", stop="95", fail_cancel=False,
+        fail_replace=False, close_effective=True,
+    ):
         self.mark = mark
         self.fail_cancel = fail_cancel
         self.fail_replace = fail_replace
+        self.close_effective = close_effective
         self.orders = [{
             "symbol": "BTCUSDT", "algoId": 10, "orderType": "STOP_MARKET",
             "side": "SELL", "triggerPrice": stop, "algoStatus": "NEW",
@@ -23,6 +27,8 @@ class FakeManagerClient:
         return {"dualSidePosition": False}
 
     def position_risk(self):
+        if self.closed and self.close_effective:
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
         return [{
             "symbol": "BTCUSDT", "positionAmt": "0.5", "positionSide": "BOTH",
             "entryPrice": "100", "markPrice": self.mark,
@@ -59,6 +65,36 @@ class FakeManagerClient:
     def close_market_position(self, **kwargs):
         self.closed.append(kwargs)
         return {"status": "FILLED"}
+
+
+def test_emergency_close_requires_exchange_confirmation_of_flat_position(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient(mark="100", close_effective=False)
+    client.orders = []
+
+    with pytest.raises(Exception, match="emergency close did not flatten.*positionAmt=0.5"):
+        PositionManager(store).monitor(client)
+
+    assert len(client.closed) == 1
+    assert client.position_risk()[0]["positionAmt"] == "0.5"
+
+
+def test_uncertain_emergency_close_is_reconciled_without_retry(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient(mark="100")
+    client.orders = []
+
+    def submit_then_timeout(**kwargs):
+        client.closed.append(kwargs)
+        raise TimeoutError("simulated response loss")
+
+    client.close_market_position = submit_then_timeout
+
+    with pytest.raises(Exception, match="no confirmed STOP_MARKET.*exchange-confirmed flat"):
+        PositionManager(store).monitor(client)
+
+    assert len(client.closed) == 1
+    assert client.position_risk()[0]["positionAmt"] == "0"
 
 
 def test_trailing_stop_ratchets_long_and_replaces_before_cancel(tmp_path):
