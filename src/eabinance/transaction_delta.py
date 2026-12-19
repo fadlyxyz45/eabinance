@@ -5,7 +5,6 @@ It consumes Binance aggregate trades and exposes only complete, reconciled bars.
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -178,6 +177,7 @@ class TransactionVolumeDelta:
             # Binance m=true: buyer is maker, therefore seller was taker.
             bucket["sell" if maker else "buy"] += Decimal(quantity_text)
         result = []
+        cumulative_delta = Decimal(0)
         for start, values in sorted(buckets.items()):
             end = start + width
             if end + grace_ms > now:
@@ -185,13 +185,14 @@ class TransactionVolumeDelta:
             buy, sell = values["buy"], values["sell"]
             total = buy + sell
             valid = not bool(gap_detected) and reconciled >= end
+            cumulative_delta += buy - sell
             result.append({
                 "symbol": symbol, "interval": interval,
                 "open_time_ms": start, "close_time_ms": end,
                 "taker_buy_base": str(buy), "taker_sell_base": str(sell),
                 "delta_base": str(buy - sell),
                 "delta_ratio": str((buy - sell) / total) if total else "0",
-                "cvd_base": str(buy - sell),
+                "cvd_base": str(cumulative_delta),
                 "status": "VALID" if valid else "INVALID",
                 "reason": None if valid else "gap_or_unreconciled",
             })
