@@ -135,7 +135,6 @@ def execute_candidate(
     client: BinanceDemoReadOnlyClient,
     candidate: dict[str, Any],
     *,
-    risk_reference_symbol: str | None = None,
 ) -> dict[str, Any]:
     """Execute one aligned flow candidate with fixed margin and post-fill brackets.
 
@@ -303,10 +302,6 @@ def execute_candidate(
     try:
         commission = client.commission_rate(symbol)
         fee = Decimal(str(commission["takerCommissionRate"]))
-        if risk_reference_symbol not in (None, symbol):
-            raise ExecutionError(
-                "Bracket volatility must use the selected contract's own M5/M15 candles."
-            )
         m5 = client.klines(symbol, "5m", 13)[:-1]
         m15 = client.klines(symbol, "15m", 13)[:-1]
         m5_ranges = [
