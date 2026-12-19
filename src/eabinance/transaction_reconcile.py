@@ -8,6 +8,17 @@ from eabinance.transaction_delta import TransactionVolumeDelta
 MAX_REST_LOOKBACK_MS = 48 * 60 * 60 * 1000
 DEFAULT_BOOTSTRAP_LOOKBACK_MS = 4 * 60 * 60 * 1000
 MAX_TRADE_AGE_MS = 120_000
+RECONCILIATION_BAR_ALIGNMENT_MS = 15 * 60 * 1000
+
+
+def _aligned_window_start(through_ms: int, lookback_ms: int) -> int:
+    """Start at a full M15 boundary so no partially covered candle is certified."""
+    requested_start = max(1, through_ms - lookback_ms)
+    return max(
+        RECONCILIATION_BAR_ALIGNMENT_MS,
+        requested_start // RECONCILIATION_BAR_ALIGNMENT_MS
+        * RECONCILIATION_BAR_ALIGNMENT_MS,
+    )
 
 
 class ReconciliationError(RuntimeError):
@@ -75,7 +86,7 @@ class AggregateTradeReconciler:
 
     def _bootstrap(self, symbol: str, *, through_ms: int) -> dict[str, int | bool]:
         """Seed an empty store from a bounded REST window, then verify continuity."""
-        start_ms = max(1, through_ms - self.bootstrap_lookback_ms)
+        start_ms = _aligned_window_start(through_ms, self.bootstrap_lookback_ms)
         inserted = 0
         pages = 0
         expected_id: int | None = None
