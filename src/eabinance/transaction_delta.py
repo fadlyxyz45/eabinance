@@ -40,7 +40,7 @@ class Trade:
     buyer_is_maker: bool
 
     @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> "Trade":
+    def from_payload(cls, payload: dict[str, Any]) -> Trade:
         try:
             aggregate_id = payload["a"]
             trade_time = payload["T"]
