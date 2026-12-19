@@ -252,6 +252,7 @@ def test_client_exposes_only_supported_methods():
         "commission_rate",
         "exchange_info",
         "klines",
+        "mark_price",
         "multi_assets_mode",
         "open_algo_orders",
         "open_orders",
