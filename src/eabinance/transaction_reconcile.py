@@ -14,11 +14,13 @@ RECONCILIATION_BAR_ALIGNMENT_MS = 15 * 60 * 1000
 def _aligned_window_start(through_ms: int, lookback_ms: int) -> int:
     """Start at a full M15 boundary so no partially covered candle is certified."""
     requested_start = max(1, through_ms - lookback_ms)
-    return max(
-        RECONCILIATION_BAR_ALIGNMENT_MS,
+    aligned_start = (
         requested_start // RECONCILIATION_BAR_ALIGNMENT_MS
-        * RECONCILIATION_BAR_ALIGNMENT_MS,
+        * RECONCILIATION_BAR_ALIGNMENT_MS
     )
+    # Very early synthetic/test timelines may not contain a full M15 boundary.
+    # Start at 1 ms in that case; aggregate() marks the first partial candle invalid.
+    return aligned_start if aligned_start > 0 else 1
 
 
 class ReconciliationError(RuntimeError):
