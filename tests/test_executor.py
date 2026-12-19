@@ -233,11 +233,13 @@ def test_emergency_close_requires_exchange_confirmation_that_position_is_flat():
             return [{"symbol": "BTCUSDT", "positionAmt": "0.5"}]
 
     client = CloseNotEffectiveClient(fail_tp=True)
-    with pytest.raises(ExecutionError, match="emergency close also failed") as exc:
+    with pytest.raises(ExecutionError, match="emergency close was not confirmed") as exc:
         execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
 
     assert "exchange still reports positionAmt=0.5" in str(exc.value)
     assert len(client.closed) == 1
+    # The accepted STOP_MARKET must remain active when the close is unconfirmed.
+    assert client.canceled == []
 
 
 
