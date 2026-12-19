@@ -206,6 +206,9 @@ def run_demo_test(
             "signals_rejected_or_unaligned": report.get("signals_rejected_or_unaligned", 0),
             "transaction_data_rejected_count": len(report.get("transaction_data_rejected", [])),
             "transaction_data_rejected_sample": report.get("transaction_data_rejected", [])[:20],
+            "transaction_data_rejection_reasons": report.get(
+                "transaction_data_rejection_reasons", {}
+            ),
             "signal_source": report.get("signal_source"),
         }
     occupied_symbols = {
@@ -404,8 +407,17 @@ def main() -> int:
                 result = run_demo_test(
                     client, max_orders=max_orders, transaction_delta=transaction_store
                 )
+                certified_symbols = sum(
+                    1 for item in stream_symbols
+                    if (
+                        (bounds := transaction_store.reconciliation_bounds(item))
+                        and bounds["reconciled_through_ms"] > 0
+                        and bounds["unresolved_gaps"] == 0
+                    )
+                )
                 result["reconciliation"] = {
                     "eligible_symbols": len(stream_symbols),
+                    "certified_symbols_total": certified_symbols,
                     "batch_size": len(reconciliation_batch),
                     "batch_symbols": reconciliation_batch,
                     "reconciled": reconciliation_succeeded,
