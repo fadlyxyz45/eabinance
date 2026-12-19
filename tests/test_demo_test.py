@@ -173,7 +173,11 @@ def test_demo_test_rejects_invalid_order_limit():
     for invalid in (0, 4, True, "1"):
         try:
             run_demo_test(client, max_orders=invalid)
-        except ValueError as exc:
+        except (TypeError, ValueError) as exc:
             assert "max_orders" in str(exc)
+            if isinstance(invalid, (bool, str)):
+                assert isinstance(exc, TypeError)
+            else:
+                assert isinstance(exc, ValueError)
         else:
             raise AssertionError(f"invalid max_orders value accepted: {invalid!r}")
