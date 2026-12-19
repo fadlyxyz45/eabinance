@@ -28,7 +28,7 @@ def test_transaction_flow_requires_delta_and_cvd_agreement():
     assert result is not None
     assert result["direction"] == "LONG"
     assert result["delta_ratio"] == Decimal("0.2")
-    assert result["cvd_change"] == Decimal(220)
+    assert result["cvd_change"] == Decimal(240)
 
 
 def test_transaction_flow_detects_short():
@@ -46,9 +46,17 @@ def test_transaction_flow_fails_closed_on_unreconciled_or_missing_bar():
     assert analyze_transaction_bars(bars, "5m") is None
 
 
-def test_transaction_flow_neutral_when_cvd_disagrees_with_delta():
+def test_transaction_flow_rejects_inconsistent_cvd_progression():
     bars = make_bars()
-    bars[-1]["cvd_base"] = "-1000"
+    bars[5]["cvd_base"] = "-1000"
+    assert analyze_transaction_bars(bars, "5m") is None
+
+
+def test_transaction_flow_cvd_change_includes_first_selected_bar():
+    bars = make_bars()
     result = analyze_transaction_bars(bars, "5m")
     assert result is not None
-    assert result["direction"] == "NEUTRAL"
+    assert result["cvd_change"] == sum(
+        Decimal(bar["taker_buy_base"]) - Decimal(bar["taker_sell_base"])
+        for bar in bars
+    )
