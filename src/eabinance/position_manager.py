@@ -200,8 +200,17 @@ class PositionManager:
                     f"{symbol} {reason}; reduce-only emergency close submitted."
                 )
 
+            # Binance position-risk entryPrice can carry more precision than
+            # the MARKET fill response persisted by the executor. Treat tiny
+            # relative serialization/aggregation differences as the same entry,
+            # while still rejecting a materially different position identity.
+            entry_tolerance = max(abs(entry), abs(state["entry_price"])) * Decimal("1e-7") if state else Decimal(0)
+            entry_matches = (
+                state is not None
+                and abs(state["entry_price"] - entry) <= entry_tolerance
+            )
             if state is not None and (
-                state["direction"] != direction or state["entry_price"] != entry
+                state["direction"] != direction or not entry_matches
             ):
                 raise ExecutionError(
                     f"{symbol} position identity changed; refusing stale trailing state."
