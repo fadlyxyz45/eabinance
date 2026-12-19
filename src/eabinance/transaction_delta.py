@@ -292,7 +292,9 @@ class TransactionVolumeDelta:
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
-            coverage_start = from_ms if from_ms is not None else 0
+            # Without an explicit REST window start, the earliest stored trade is
+            # the only defensible lower coverage bound; its partial candle is invalid.
+            coverage_start = from_ms if from_ms is not None else int(_first_trade_time)
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
                     gap_detected,reconciled_through_ms,reconciled_from_ms)
