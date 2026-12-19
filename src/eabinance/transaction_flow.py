@@ -47,6 +47,13 @@ def analyze_transaction_bars(
     width = widths[interval]
     if any(right - left != width for left, right in zip(starts, starts[1:])):
         return None
+    coverage_start = selected[0].get("cvd_start_time_ms")
+    if (
+        isinstance(coverage_start, bool)
+        or not isinstance(coverage_start, int)
+        or coverage_start > starts[0]
+    ):
+        return None
 
     buy = sum((_number(bar["taker_buy_base"], "taker_buy_base") for bar in selected), Decimal(0))
     sell = sum((_number(bar["taker_sell_base"], "taker_sell_base") for bar in selected), Decimal(0))
