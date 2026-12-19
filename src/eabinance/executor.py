@@ -90,27 +90,43 @@ def _validate_trigger_against_mark(
 
 
 def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
+    """Submit one reduce-only close and reconcile the exchange position exactly once."""
     row = _position_for_symbol(client.position_risk(), symbol)
     if row is None:
         return
+
     amount = Decimal(str(row["positionAmt"]))
-    client.close_market_position(
-        symbol=symbol,
-        side="SELL" if amount > 0 else "BUY",
-        quantity=format(abs(amount), "f"),
-        client_order_id=f"safeclose-{uuid4().hex[:20]}",
-    )
-    # A successful HTTP response only confirms submission, not that the
-    # position is flat. Reconcile against exchange position state before
-    # reporting the emergency close as complete.
-    remaining = _position_for_symbol(client.position_risk(), symbol)
+    submission_error: Exception | None = None
+    try:
+        client.close_market_position(
+            symbol=symbol,
+            side="SELL" if amount > 0 else "BUY",
+            quantity=format(abs(amount), "f"),
+            client_order_id=f"safeclose-{uuid4().hex[:20]}",
+        )
+    except (BinanceAPIError, OSError) as exc:
+        # A transport error does not establish whether Binance accepted the close.
+        # Reconcile once; never submit a duplicate reduce-only order blindly.
+        submission_error = exc
+
+    try:
+        remaining = _position_for_symbol(client.position_risk(), symbol)
+    except (BinanceAPIError, OSError, TypeError, ValueError, KeyError, ArithmeticError) as exc:
+        raise ExecutionError(
+            f"{symbol} emergency-close outcome could not be verified; "
+            "manual exchange reconciliation is required."
+        ) from exc
+
     if remaining is not None:
         remaining_amount = Decimal(str(remaining.get("positionAmt", "0")))
-        if remaining_amount != 0:
-            raise ExecutionError(
-                f"{symbol} emergency close was submitted but exchange still reports "
-                f"positionAmt={remaining_amount}; manual intervention required."
-            )
+        detail = (
+            f"; submission_error={type(submission_error).__name__}"
+            if submission_error is not None else ""
+        )
+        raise ExecutionError(
+            f"{symbol} emergency close did not flatten the exchange position; "
+            f"positionAmt={remaining_amount}{detail}. Manual intervention required."
+        )
 
 
 def execute_candidate(
