@@ -62,18 +62,19 @@ def test_memory_evaluation_purges_cross_boundary_labels_and_keeps_equal_times_to
     path = tmp_path / "memory.sqlite3"
     MarketBehaviorMemory(path, horizon_ms=1)
     rows = [
-        ("BTCUSDT", "LONG", 100, 110, "10"),
-        ("BTCUSDT", "LONG", 110, 121, "20"),
-        ("BTCUSDT", "LONG", 120, 130, "30"),
-        ("BTCUSDT", "LONG", 120, 130, "40"),
-        ("BTCUSDT", "LONG", 130, 140, "50"),
-        ("BTCUSDT", "LONG", 140, 150, "60"),
+        ("BTCUSDT", "LONG", 100, 110, "10", "100", "0.1", "0.1"),
+        ("BTCUSDT", "LONG", 110, 121, "20", "100", "0.1", "0.1"),
+        ("BTCUSDT", "LONG", 120, 130, "30", "100", "0.1", "0.1"),
+        ("BTCUSDT", "LONG", 120, 130, "40", "100", "0.1", "0.1"),
+        ("BTCUSDT", "LONG", 130, 140, "50", "100", "0.1", "0.1"),
+        ("BTCUSDT", "LONG", 140, 150, "60", "100", "0.1", "0.1"),
     ]
     with sqlite3.connect(path) as db:
         db.executemany(
             """INSERT INTO flow_observation
-               (symbol, direction, observed_at_ms, resolved_at_ms, signed_return_bps)
-               VALUES (?, ?, ?, ?, ?)""",
+               (symbol, direction, observed_at_ms, resolved_at_ms, signed_return_bps,
+                reference_price, m5_delta_ratio, m15_delta_ratio)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             rows,
         )
 
