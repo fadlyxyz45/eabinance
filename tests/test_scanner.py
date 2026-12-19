@@ -128,3 +128,49 @@ def test_scanner_rejects_future_dated_candles():
     assert result["signals_found"] == 0
     assert len(result["stale_candle_symbols"]) == 4
 
+
+
+
+def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
+    class TransactionStore:
+        def aggregate(self, symbol, interval, *, now_ms):
+            width = 300_000 if interval == "5m" else 900_000
+            bars = []
+            cvd = Decimal("0")
+            for index in range(12):
+                cvd += Decimal("20")
+                bars.append({
+                    "status": "VALID",
+                    "open_time_ms": 1_000_000 + index * width,
+                    "taker_buy_base": "60",
+                    "taker_sell_base": "40",
+                    "cvd_base": str(cvd),
+                })
+            return bars
+
+    client = FakeClient()
+    result = scan_market(client, transaction_delta=TransactionStore())
+
+    assert result["signals_found"] == 4
+    assert result["signal_source"] == "RECONCILED_AGGTRADES"
+    assert result["selected_candidates"][0]["signal_source"] == "RECONCILED_AGGTRADES"
+    assert client.calls == []
+
+
+def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
+    class IncompleteStore:
+        def aggregate(self, symbol, interval, *, now_ms):
+            return [{
+                "status": "INVALID",
+                "open_time_ms": index * (300_000 if interval == "5m" else 900_000),
+                "taker_buy_base": "60",
+                "taker_sell_base": "40",
+                "cvd_base": "20",
+            } for index in range(12)]
+
+    result = scan_market(FakeClient(), transaction_delta=IncompleteStore())
+
+    assert result["signals_found"] == 0
+    assert result["transaction_data_rejected"] == [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"
+    ]
