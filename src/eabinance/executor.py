@@ -313,6 +313,13 @@ def execute_candidate(
     if _position_for_symbol(latest_positions, symbol):
         return {"symbol": symbol, "status": "SKIPPED", "reason": "position opened on symbol before submit"}
 
+    # Recheck pending regular and conditional orders at the final entry boundary.
+    # A stale first read must never allow a second entry on the same symbol.
+    if any(row.get("symbol") == symbol for row in client.open_orders()):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "open regular order appeared before submit"}
+    if client.open_algo_orders(symbol):
+        return {"symbol": symbol, "status": "SKIPPED", "reason": "open conditional order appeared before submit"}
+
     order_side = "BUY" if direction == "LONG" else "SELL"
     client_order_id = f"flow-{uuid4().hex[:24]}"
     try:
@@ -542,9 +549,27 @@ def execute_candidates(
     client: BinanceDemoReadOnlyClient, candidates: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Fill available slots sequentially, rechecking the account before every entry."""
+    if not isinstance(candidates, list):
+        raise TypeError("candidates must be a list.")
+
     results: list[dict[str, Any]] = []
+    seen_symbols: set[str] = set()
     for candidate in candidates:
-        positions = client.account().get("positions", [])
+        symbol = candidate.get("symbol") if isinstance(candidate, dict) else None
+        if isinstance(symbol, str):
+            if symbol in seen_symbols:
+                results.append({
+                    "symbol": symbol,
+                    "status": "SKIPPED",
+                    "reason": "duplicate candidate in the same scan",
+                })
+                continue
+            seen_symbols.add(symbol)
+
+        account = client.account()
+        positions = account.get("positions")
+        if not isinstance(positions, list):
+            raise ExecutionError("Account response is missing positions during candidate allocation.")
         if count_open_positions(positions) >= MAX_OPEN_POSITIONS:
             break
         results.append(execute_candidate(client, candidate))

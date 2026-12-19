@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from eabinance.client import BinanceAPIError
-from eabinance.executor import ExecutionError, _filters, execute_candidate
+from eabinance.executor import ExecutionError, _filters, execute_candidate, execute_candidates
 
 
 def candle_rows():
@@ -421,3 +421,50 @@ def test_algo_timeout_reconciliation_falls_back_to_exact_open_algo_list(order_ty
 
     assert result["status"] == "FILLED_AND_PROTECTED"
     assert len([item for item in client.posts if item[0] == order_type]) == 1
+
+
+def test_execute_candidates_backfills_when_top_ranked_symbol_is_already_open():
+    class MultiSymbolClient(FakeClient):
+        def exchange_info(self):
+            info = super().exchange_info()
+            info["symbols"].append({
+                "symbol": "ETHUSDT",
+                "status": "TRADING",
+                "contractType": "PERPETUAL",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "1000"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                ],
+            })
+            return info
+
+    client = MultiSymbolClient(positions=[{"symbol": "BTCUSDT", "positionAmt": "1"}])
+    results = execute_candidates(client, [
+        {"symbol": "BTCUSDT", "direction": "LONG"},
+        {"symbol": "ETHUSDT", "direction": "SHORT"},
+    ])
+
+    assert results[0]["status"] == "SKIPPED"
+    assert results[1]["status"] == "FILLED_AND_PROTECTED"
+    assert [item[1]["symbol"] for item in client.posts if item[0] == "MARKET"] == ["ETHUSDT"]
+
+
+def test_final_entry_boundary_rechecks_pending_orders_before_market_submit():
+    class PendingOrderAppearsClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.open_order_reads = 0
+
+        def open_orders(self):
+            self.open_order_reads += 1
+            if self.open_order_reads == 1:
+                return []
+            return [{"symbol": "BTCUSDT", "status": "NEW"}]
+
+    client = PendingOrderAppearsClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["status"] == "SKIPPED"
+    assert "appeared before submit" in result["reason"]
+    assert not client.posts

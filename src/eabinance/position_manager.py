@@ -145,6 +145,28 @@ def _active_protective_orders(
     ]
 
 
+def _query_algo_by_client_id(
+    client: Any, *, symbol: str, client_algo_id: str,
+) -> dict[str, Any]:
+    """Resolve an ambiguous trailing-stop POST without ever resubmitting it."""
+    try:
+        return client.query_algo_order(symbol, client_algo_id=client_algo_id)
+    except BinanceAPIError as exc:
+        if "Binance code -2013" not in str(exc):
+            raise
+        matches = [
+            order for order in client.open_algo_orders(symbol)
+            if order.get("clientAlgoId") == client_algo_id
+        ]
+        if len(matches) > 1:
+            raise ExecutionError(
+                f"{symbol} multiple trailing Algo Orders share clientAlgoId {client_algo_id}."
+            ) from exc
+        if matches:
+            return matches[0]
+        raise
+
+
 class PositionManager:
     """Monitor open positions and ratchet close-all STOP_MARKET orders."""
 
@@ -431,21 +453,59 @@ class PositionManager:
                     "submitted, exchange-confirmed flat, and protective-order cleanup verified."
                 )
 
-            replacement = client.place_algo_order(
-                symbol=symbol, side=side, order_type="STOP_MARKET",
-                trigger_price=format(desired, "f"),
-            )
+            client_algo_id = f"trail-{uuid4().hex[:24]}"
+            try:
+                replacement = client.place_algo_order(
+                    symbol=symbol, side=side, order_type="STOP_MARKET",
+                    trigger_price=format(desired, "f"),
+                    client_algo_id=client_algo_id,
+                )
+            except BinanceAPIError as submit_error:
+                # A lost response is ambiguous. Resolve the stable client ID once;
+                # never repeat a protective-order POST blindly.
+                try:
+                    replacement = _query_algo_by_client_id(
+                        client, symbol=symbol, client_algo_id=client_algo_id,
+                    )
+                except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError) as query_error:
+                    raise ExecutionError(
+                        f"{symbol} replacement STOP_MARKET outcome is unknown; "
+                        "the previous stop remains active and exchange reconciliation is required."
+                    ) from query_error
+                if replacement.get("clientAlgoId") not in (None, client_algo_id):
+                    raise ExecutionError(
+                        f"{symbol} trailing-stop reconciliation returned a different clientAlgoId."
+                    ) from submit_error
+
             new_id = replacement.get("algoId")
-            if replacement.get("algoStatus") != "NEW" or new_id is None:
-                raise ExecutionError(f"{symbol} replacement STOP_MARKET was not confirmed; old stop retained.")
+            if (
+                replacement.get("algoStatus") != "NEW"
+                or isinstance(new_id, bool)
+                or not isinstance(new_id, int)
+                or new_id <= 0
+                or replacement.get("clientAlgoId") not in (None, client_algo_id)
+            ):
+                raise ExecutionError(
+                    f"{symbol} replacement STOP_MARKET was not confirmed by Binance; old stop retained."
+                )
 
             # Persist the new active stop before canceling the old one. If cancel fails,
             # both close-all stops remain protective and the next cycle can reconcile.
             self.store.save(
                 symbol=symbol, direction=direction, entry_price=entry, best_price=best,
-                stop_algo_id=int(new_id), stop_price=desired,
+                stop_algo_id=new_id, stop_price=desired,
             )
             client.cancel_algo_order(symbol=symbol, algo_id=state["stop_algo_id"])
+            still_active = [
+                order for order in client.open_algo_orders(symbol)
+                if order.get("algoId") == state["stop_algo_id"]
+                and str(order.get("algoStatus", "NEW")).upper() == "NEW"
+            ]
+            if still_active:
+                raise ExecutionError(
+                    f"{symbol} old STOP_MARKET cancellation was not verified; "
+                    "both protective stops remain active for reconciliation."
+                )
             results.append({
                 "symbol": symbol, "status": "TRAILING_STOP_UPDATED",
                 "best_price": str(best), "stop_price": str(desired),

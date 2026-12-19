@@ -3,25 +3,38 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
+from eabinance.capacity import count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
 from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.position_manager import PositionManager
+from eabinance.runtime_lock import acquire_single_instance_lock
 from eabinance.scanner import scan_market
 
 SCAN_INTERVAL_SECONDS = 300
 POSITION_MONITOR_INTERVAL_SECONDS = 30
 
 
+def capacity_released(previous_count: int | None, current_count: int) -> bool:
+    """Return true when a closed position has made an entry slot available."""
+    return previous_count is not None and current_count < previous_count
+
+
 def main() -> int:
     try:
         settings = Settings.from_env()
+        # Keep this handle alive for the process lifetime; the OS releases the
+        # advisory lock automatically after a normal exit or process crash.
+        _lock_file = acquire_single_instance_lock(
+            os.getenv("BOT_LOCK_FILE", ".runtime/eabinance-scan.lock")
+        )
         client = BinanceDemoReadOnlyClient(settings)
         position_manager = PositionManager() if settings.demo_order_execution_enabled else None
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"Scanner configuration failed: {exc}", file=sys.stderr)
         return 1
 
@@ -32,12 +45,21 @@ def main() -> int:
         f"position_monitor_interval={POSITION_MONITOR_INTERVAL_SECONDS}s; mode={mode}."
     )
     next_scan = 0.0
+    previous_open_count: int | None = None
     while True:
         started = time.monotonic()
         try:
             if position_manager is not None:
                 # Monitor existing exposure more frequently than the market scan.
                 trailing_results = position_manager.monitor(client)
+                account_positions = client.account().get("positions")
+                if not isinstance(account_positions, list):
+                    raise ExecutionError("Account response is missing positions during capacity check.")
+                current_open_count = count_open_positions(account_positions)
+                if capacity_released(previous_open_count, current_open_count):
+                    # A TP/SL close frees capacity; do not wait for the next 5-minute scan.
+                    next_scan = 0.0
+                previous_open_count = current_open_count
             else:
                 trailing_results = []
 
@@ -46,7 +68,7 @@ def main() -> int:
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
                     report["execution_results"] = execute_candidates(
-                        client, report["selected_candidates"]
+                        client, report["ranked_candidates"]
                     )
                     report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
                     report["execution_mode"] = "MARKET - DEMO ONLY"
