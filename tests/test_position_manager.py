@@ -302,3 +302,48 @@ def test_orphaned_position_cleanup_cancels_string_true_close_all_stop(tmp_path):
     assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
     assert client.orders == []
     assert store.get("BTCUSDT") is None
+
+
+def test_entry_price_precision_difference_preserves_same_position_identity(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG",
+        entry_price=Decimal("0.5953399"),
+        best_price=Decimal("0.5953399"),
+        stop_algo_id=10, stop_price=Decimal("0.593"),
+    )
+
+    class PrecisionDifferenceClient(FakeManagerClient):
+        def position_risk(self):
+            return [{
+                "symbol": "BTCUSDT", "positionAmt": "0.5", "positionSide": "BOTH",
+                "entryPrice": "0.5953399128022", "markPrice": "0.5946",
+            }]
+
+    client = PrecisionDifferenceClient(mark="0.5946", stop="0.593")
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "INITIAL_STOP_RETAINED"
+    assert client.closed == []
+    assert store.get("BTCUSDT")["stop_algo_id"] == 10
+
+
+def test_material_entry_price_change_still_rejects_stale_state(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
+        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+    )
+
+    class ChangedEntryClient(FakeManagerClient):
+        def position_risk(self):
+            return [{
+                "symbol": "BTCUSDT", "positionAmt": "0.5", "positionSide": "BOTH",
+                "entryPrice": "101", "markPrice": "110",
+            }]
+
+    client = ChangedEntryClient(mark="110", stop="95")
+    with pytest.raises(Exception, match="position identity changed"):
+        PositionManager(store).monitor(client)
+
+    assert client.closed == []
