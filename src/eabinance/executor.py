@@ -132,6 +132,30 @@ def _emergency_close(client: BinanceDemoReadOnlyClient, symbol: str) -> None:
         )
 
 
+def _query_algo_by_client_id(
+    client: BinanceDemoReadOnlyClient, *, symbol: str, client_algo_id: str,
+) -> dict[str, Any]:
+    """Resolve an Algo Order by exact ID, with an open-order-list fallback."""
+    try:
+        return client.query_algo_order(symbol, client_algo_id=client_algo_id)
+    except BinanceAPIError as exc:
+        if "Binance code -2013" not in str(exc):
+            raise
+        # A just-accepted conditional order may not yet be visible to the
+        # single-order endpoint. Search only for the exact clientAlgoId.
+        matches = [
+            order for order in client.open_algo_orders(symbol)
+            if order.get("clientAlgoId") == client_algo_id
+        ]
+        if len(matches) > 1:
+            raise ExecutionError(
+                f"{symbol} multiple Algo Orders share clientAlgoId {client_algo_id}."
+            ) from exc
+        if matches:
+            return matches[0]
+        raise
+
+
 def _submit_protective_order(
     client: BinanceDemoReadOnlyClient, *, symbol: str, side: str,
     order_type: str, trigger_price: str, client_algo_id: str,
@@ -149,8 +173,8 @@ def _submit_protective_order(
             raise
         # Never repeat the POST: query the exact clientAlgoId instead.
         try:
-            response = client.query_algo_order(
-                symbol, client_algo_id=client_algo_id
+            response = _query_algo_by_client_id(
+                client, symbol=symbol, client_algo_id=client_algo_id
             )
         except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError) as query_error:
             raise ExecutionError(
@@ -177,7 +201,9 @@ def _cancel_and_verify_protective_order(
 ) -> None:
     """Cancel only the exact order created by this execution and verify terminal state."""
     try:
-        current = client.query_algo_order(symbol, client_algo_id=client_algo_id)
+        current = _query_algo_by_client_id(
+            client, symbol=symbol, client_algo_id=client_algo_id
+        )
     except BinanceAPIError as exc:
         # Binance -2013 means this exact order does not exist; other failures
         # are inconclusive and must not be treated as successful cleanup.
@@ -192,7 +218,9 @@ def _cancel_and_verify_protective_order(
         if isinstance(algo_id, bool) or not isinstance(algo_id, int):
             raise ExecutionError(f"{symbol} active protective order has no valid algoId.")
         client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
-        current = client.query_algo_order(symbol, client_algo_id=client_algo_id)
+        current = _query_algo_by_client_id(
+            client, symbol=symbol, client_algo_id=client_algo_id
+        )
         if current.get("clientAlgoId") not in (None, client_algo_id):
             raise ExecutionError(f"{symbol} Algo Order identity mismatch after cancellation.")
         status = str(current.get("algoStatus", "")).upper()
