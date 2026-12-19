@@ -116,6 +116,17 @@ def _order_type(order: dict[str, Any]) -> str:
     return str(order.get("orderType", order.get("type", ""))).upper()
 
 
+def _api_bool(value: Any) -> bool:
+    """Normalize boolean fields returned as JSON booleans or API strings."""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value == 1
+    return False
+
+
 def _active_stop_orders(
     orders: list[dict[str, Any]], symbol: str, side: str
 ) -> list[dict[str, Any]]:
@@ -125,7 +136,7 @@ def _active_stop_orders(
         and _order_type(order) == "STOP_MARKET"
         and str(order.get("side", "")).upper() == side
         and order.get("algoStatus", "NEW") == "NEW"
-        and order.get("closePosition") is True
+        and _api_bool(order.get("closePosition"))
         and order.get("algoId") is not None
     ]
 
