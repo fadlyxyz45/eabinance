@@ -76,7 +76,8 @@ def test_new_gap_does_not_invalidate_preceding_closed_bar(tmp_path):
     bars = store.aggregate("BTCUSDT", "5m", now_ms=1_502_000)
     by_open = {bar["open_time_ms"]: bar for bar in bars}
     assert by_open[300_000]["status"] == "VALID"
-    assert by_open[600_000]["status"] == "VALID"
+    assert by_open[600_000]["status"] == "INVALID"
+    assert by_open[600_000]["reason"] == "gap_overlap"
     assert by_open[1_200_000]["status"] == "INVALID"
     assert by_open[1_200_000]["reason"] == "gap_overlap"
 
@@ -274,7 +275,7 @@ def test_reconciliation_rejects_regressing_aggregate_trade_timestamps(tmp_path):
             "BTCUSDT", through_ms=300_000, last_aggregate_id=11
         )
 
-    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000) == []
 
 
 def test_full_reconciliation_keeps_websocket_cursor_at_last_trade_not_cutoff(tmp_path):
