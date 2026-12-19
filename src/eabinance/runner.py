@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
@@ -11,6 +12,7 @@ from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
 from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.position_manager import PositionManager
+from eabinance.runtime_lock import acquire_single_instance_lock
 from eabinance.scanner import scan_market
 
 SCAN_INTERVAL_SECONDS = 300
@@ -25,9 +27,14 @@ def capacity_released(previous_count: int | None, current_count: int) -> bool:
 def main() -> int:
     try:
         settings = Settings.from_env()
+        # Keep this handle alive for the process lifetime; the OS releases the
+        # advisory lock automatically after a normal exit or process crash.
+        lock_file = acquire_single_instance_lock(
+            os.getenv("BOT_LOCK_FILE", ".runtime/eabinance-scan.lock")
+        )
         client = BinanceDemoReadOnlyClient(settings)
         position_manager = PositionManager() if settings.demo_order_execution_enabled else None
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"Scanner configuration failed: {exc}", file=sys.stderr)
         return 1
 
