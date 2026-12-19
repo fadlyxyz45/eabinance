@@ -298,7 +298,13 @@ class TransactionVolumeDelta:
         # Materialize those empty intervals so illiquid symbols can still have
         # a contiguous time series without fabricating volume or delta.
         certified_cutoff = min(now - grace_ms, reconciled)
-        last_closed_start = (certified_cutoff // width) * width - width
+        certified_last_start = (certified_cutoff // width) * width - width
+        observed_last_start = max(buckets)
+        # Keep observed-but-unreconciled bars in the output as INVALID. They
+        # must remain visible to diagnostics and gap detection, not disappear.
+        last_closed_start = max(certified_last_start, observed_last_start)
+        wall_clock_last_start = (now - grace_ms) // width * width - width
+        last_closed_start = min(last_closed_start, wall_clock_last_start)
         first_start = cvd_start_time_ms - (cvd_start_time_ms % width)
         if last_closed_start < first_start:
             return result
