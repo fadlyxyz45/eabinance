@@ -262,3 +262,16 @@ def test_reconciliation_without_explicit_start_uses_first_trade_as_coverage_boun
     assert bars[0]["status"] == "INVALID"
     assert bars[0]["reason"] == "partial_coverage"
     assert store.reconciliation_bounds("BTCUSDT")["reconciled_from_ms"] == 100_000
+
+
+def test_reconciliation_rejects_regressing_aggregate_trade_timestamps(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(10, 200_000), source="rest")
+    store.ingest("BTCUSDT", payload(11, 100_000), source="rest")
+
+    with pytest.raises(ValueError, match="regressing aggregate-trade timestamps"):
+        store.mark_reconciled(
+            "BTCUSDT", through_ms=300_000, last_aggregate_id=11
+        )
+
+    assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "INVALID"
