@@ -241,7 +241,12 @@ def test_existing_legacy_store_bootstraps_recent_window_and_recovers_legacy_gap(
         ).fetchone()
     assert legacy_gap == (0, 49_999)
     bars = store.aggregate("BTCUSDT", "5m", now_ms=302_000)
-    assert bars and all(bar["status"] == "VALID" for bar in bars)
+    # The first 5m bucket straddles the certified-window boundary and still
+    # overlaps the retained legacy gap. It must remain invalid rather than
+    # treating partial-window coverage as proof for the whole candle.
+    assert len(bars) == 1
+    assert bars[0]["status"] == "INVALID"
+    assert bars[0]["reason"] == "gap_overlap"
 
 
 def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
