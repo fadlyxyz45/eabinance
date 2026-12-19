@@ -44,6 +44,30 @@ def test_reconciler_backfills_gap_and_marks_only_contiguous_data(tmp_path):
     assert store.aggregate("BTCUSDT", "5m", now_ms=302_000)[0]["status"] == "VALID"
 
 
+def test_existing_store_reconciliation_stops_at_fixed_cutoff(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", trade(10, 100_000))
+    store.ingest("BTCUSDT", trade(12, 200_000))
+    client = FakeAggTradeClient([
+        trade(10, 100_000),
+        trade(11, 150_000),
+        trade(12, 200_000),
+        trade(13, 400_000),
+    ])
+
+    result = AggregateTradeReconciler(client, store, page_limit=2).reconcile(
+        "BTCUSDT", through_ms=300_000
+    )
+
+    assert result == {"reconciled": True, "inserted": 1, "pages": 2}
+    bounds = store.reconciliation_bounds("BTCUSDT")
+    assert bounds["first_id"] == 10
+    assert bounds["last_id"] == 12
+    assert bounds["count"] == 3
+    assert bounds["last_trade_time_ms"] == 200_000
+    assert bounds["reconciled_through_ms"] == 300_000
+
+
 def test_reconciler_refuses_non_contiguous_rest_response(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", trade(20, 100_000))
