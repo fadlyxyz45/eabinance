@@ -192,7 +192,7 @@ def test_bootstrap_certifies_zero_trade_intervals_before_first_trade(tmp_path):
     through_ms = 14_400_000
     lookback_ms = 4 * 60 * 60 * 1000
     start_ms = through_ms - lookback_ms
-    client = FakeAggTradeClient([trade(500, through_ms - 1_000_000)])
+    client = FakeAggTradeClient([trade(500, through_ms - 60_000)])
 
     result = AggregateTradeReconciler(
         client, store, bootstrap_lookback_ms=lookback_ms
