@@ -64,7 +64,7 @@ Run the account preflight:
 eabinance-preflight
 ~~~
 
-Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits exactly one top-ranked MARKET order using the normal 50 USDT margin sizing, then verifies the live position and both protective Algo Orders. It also runs the runtime position manager once. This command is intentionally separate from the continuous runner:
+Run the one-shot Demo integration test only when the account has zero open positions and zero open orders. It scans the market and, if a valid signal exists, submits exactly one top-ranked MARKET order using the normal 50 USDT margin sizing, then verifies up to three live positions and their protective Algo Orders. It also runs the runtime position manager once. This command is intentionally separate from the continuous runner:
 
 ~~~bash
 DEMO_ORDER_EXECUTION_ENABLED=true eabinance-demo-test
