@@ -467,3 +467,33 @@ def test_demo_test_rejects_algo_order_without_explicit_open_status():
         assert "status=missing" in str(exc)
     else:
         raise AssertionError("Algo Order without explicit open status must fail closed")
+
+
+def test_read_only_diagnostic_scans_without_calling_executor(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient()
+    monkeypatch.setattr(
+        demo_test,
+        "scan_market",
+        lambda _client: {
+            "symbols_scanned": 528,
+            "selected_candidates": [{"symbol": "AAAUSDT", "direction": "SHORT"}],
+            "transaction_data_rejection_reasons": {"insufficient_bars": 528},
+        },
+    )
+    monkeypatch.setattr(
+        demo_test,
+        "execute_candidates",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("read-only mode must never execute")),
+    )
+
+    result = run_demo_test(client, max_orders=3, read_only=True)
+
+    assert result["status"] == "READ_ONLY_DIAGNOSTIC"
+    assert result["order_submitted"] is False
+    assert result["symbols_scanned"] == 528
+    assert result["candidate_count"] == 1
+    assert result["scan_diagnostics"]["transaction_data_rejection_reasons"] == {
+        "insufficient_bars": 528
+    }
