@@ -1,9 +1,13 @@
-"""REST reconciliation for Demo aggregate-trade stream continuity."""
+"""REST reconciliation and bounded initial bootstrap for Demo aggTrade data."""
 from __future__ import annotations
 
 from typing import Any
 
 from eabinance.transaction_delta import TransactionVolumeDelta
+
+MAX_REST_LOOKBACK_MS = 48 * 60 * 60 * 1000
+DEFAULT_BOOTSTRAP_LOOKBACK_MS = 4 * 60 * 60 * 1000
+MAX_TRADE_AGE_MS = 120_000
 
 
 class ReconciliationError(RuntimeError):
@@ -11,18 +15,103 @@ class ReconciliationError(RuntimeError):
 
 
 class AggregateTradeReconciler:
-    """Backfill each symbol from its durable cursor and certify contiguous IDs."""
+    """Backfill each symbol and certify only contiguous, recent aggregate IDs."""
 
-    def __init__(self, client: Any, store: TransactionVolumeDelta, *, page_limit: int = 1000,
-                 max_pages: int = 1000) -> None:
+    def __init__(
+        self,
+        client: Any,
+        store: TransactionVolumeDelta,
+        *,
+        page_limit: int = 1000,
+        max_pages: int = 1000,
+        bootstrap_lookback_ms: int = DEFAULT_BOOTSTRAP_LOOKBACK_MS,
+    ) -> None:
         if not 1 <= page_limit <= 1000:
             raise ValueError("page_limit must be between 1 and 1000")
         if max_pages < 1:
             raise ValueError("max_pages must be positive")
+        if not 1 <= bootstrap_lookback_ms <= MAX_REST_LOOKBACK_MS:
+            raise ValueError("bootstrap lookback must be between 1 ms and 48 hours")
         self.client = client
         self.store = store
         self.page_limit = page_limit
         self.max_pages = max_pages
+        self.bootstrap_lookback_ms = bootstrap_lookback_ms
+
+    @staticmethod
+    def _validate_page(rows: list[dict[str, Any]], expected_id: int | None,
+                       start_ms: int, through_ms: int) -> int:
+        """Validate REST row shape, time bounds, and sequential IDs."""
+        next_id = expected_id
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ReconciliationError("REST returned a malformed aggregate trade")
+            aggregate_id = row.get("a")
+            trade_time = row.get("T")
+            if isinstance(aggregate_id, bool) or not isinstance(aggregate_id, int):
+                raise ReconciliationError("REST returned an invalid aggregate trade ID")
+            if isinstance(trade_time, bool) or not isinstance(trade_time, int):
+                raise ReconciliationError("REST returned an invalid aggregate trade timestamp")
+            if trade_time < start_ms or trade_time > through_ms:
+                raise ReconciliationError("REST returned a trade outside the bootstrap time window")
+            if next_id is not None and aggregate_id != next_id:
+                raise ReconciliationError(
+                    f"REST aggregate trade sequence is discontinuous at {next_id}"
+                )
+            next_id = aggregate_id + 1
+        return next_id if next_id is not None else -1
+
+    def _bootstrap(self, symbol: str, *, through_ms: int) -> dict[str, int | bool]:
+        """Seed an empty store from a bounded REST window, then verify continuity."""
+        start_ms = max(1, through_ms - self.bootstrap_lookback_ms)
+        inserted = 0
+        pages = 0
+        expected_id: int | None = None
+        cursor: int | None = None
+
+        while pages < self.max_pages:
+            if cursor is None:
+                rows = self.client.agg_trades(
+                    symbol, start_time=start_ms, end_time=through_ms,
+                    limit=self.page_limit,
+                )
+            else:
+                rows = self.client.agg_trades(
+                    symbol, from_id=cursor, limit=self.page_limit
+                )
+            pages += 1
+            if not rows:
+                break
+
+            next_id = self._validate_page(rows, expected_id, start_ms, through_ms)
+            for row in rows:
+                inserted += int(self.store.ingest(symbol, row, source="rest"))
+            expected_id = next_id
+            cursor = next_id
+            if len(rows) < self.page_limit:
+                break
+        else:
+            raise ReconciliationError("REST bootstrap exceeded its page safety limit")
+
+        if pages == 1 and not rows:
+            return {"reconciled": False, "inserted": 0, "pages": pages}
+
+        bounds = self.store.reconciliation_bounds(symbol)
+        if bounds is None:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
+        if bounds["count"] != bounds["last_id"] - bounds["first_id"] + 1:
+            raise ReconciliationError("bootstrap aggregate-trade IDs contain a gap")
+        if bounds["last_id"] != expected_id - 1:
+            raise ReconciliationError("stored cursor differs from REST bootstrap cursor")
+        if bounds["last_trade_time_ms"] > through_ms:
+            raise ReconciliationError("REST returned a trade newer than the requested cutoff")
+        if through_ms - bounds["last_trade_time_ms"] > MAX_TRADE_AGE_MS:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
+
+        self.store.mark_reconciled(
+            symbol, through_ms=through_ms, last_aggregate_id=bounds["last_id"]
+        )
+        return {"reconciled": True, "inserted": inserted, "pages": pages}
 
     def reconcile(self, symbol: str, *, through_ms: int) -> dict[str, int | bool]:
         """Backfill unseen/missing IDs; never certify a partial or non-contiguous range."""
@@ -30,7 +119,7 @@ class AggregateTradeReconciler:
             raise ValueError("through_ms must be a positive integer")
         bounds = self.store.reconciliation_bounds(symbol)
         if bounds is None:
-            return {"reconciled": False, "inserted": 0, "pages": 0}
+            return self._bootstrap(symbol, through_ms=through_ms)
 
         if bounds["reconciled_through_ms"] and not bounds["unresolved_gaps"]:
             cursor = bounds["last_id"] + 1
@@ -65,8 +154,7 @@ class AggregateTradeReconciler:
         else:
             raise ReconciliationError("REST reconciliation exceeded its page safety limit")
 
-        # An empty REST response is not evidence that the previous cursor is
-        # current. Keep the previous certification unchanged and fail closed.
+        # An empty REST response is not evidence that the previous cursor is current.
         if pages == 1 and not rows:
             return {"reconciled": False, "inserted": 0, "pages": pages}
 
@@ -75,15 +163,11 @@ class AggregateTradeReconciler:
             raise ReconciliationError("stored aggregate-trade range disappeared")
         if final_bounds["count"] != final_bounds["last_id"] - final_bounds["first_id"] + 1:
             raise ReconciliationError("stored aggregate-trade IDs still contain a gap")
-        # Do not certify a WebSocket event that arrived after the REST page:
-        # it has not been independently confirmed by this reconciliation.
         if final_bounds["last_id"] != latest_id:
             raise ReconciliationError("stored cursor advanced beyond REST-confirmed aggregate IDs")
         if final_bounds["last_trade_time_ms"] > through_ms:
             raise ReconciliationError("REST returned a trade newer than the requested cutoff")
-        # A quiet/stale symbol must not advance its validity horizon merely
-        # because server time moved forward. Two minutes is the freshness bound.
-        if through_ms - final_bounds["last_trade_time_ms"] > 120_000:
+        if through_ms - final_bounds["last_trade_time_ms"] > MAX_TRADE_AGE_MS:
             return {"reconciled": False, "inserted": inserted, "pages": pages}
         self.store.mark_reconciled(
             symbol, through_ms=through_ms, last_aggregate_id=latest_id
