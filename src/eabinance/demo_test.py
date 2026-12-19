@@ -109,6 +109,7 @@ def run_demo_test(
     symbol: str | None = None,
     direction: str | None = None,
     transaction_delta: TransactionVolumeDelta | None = None,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """Open at most max_orders Demo positions, optionally for one explicit candidate."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
@@ -144,16 +145,19 @@ def run_demo_test(
             f"Account already has {open_position_count} positions, above the "
             f"configured cap of {MAX_OPEN_POSITIONS}."
         )
-    regular_orders = client.open_orders()
-    if not isinstance(regular_orders, list):
-        raise ExecutionError("Open regular-order response is invalid.")
-    if regular_orders:
-        raise ExecutionError(
-            "Open regular orders must be reconciled before the Demo capacity test."
-        )
-    existing_algos = client.open_algo_orders()
-    if not isinstance(existing_algos, list):
-        raise ExecutionError("Open Algo Order response is invalid.")
+    if read_only:
+        existing_algos = []
+    else:
+        regular_orders = client.open_orders()
+        if not isinstance(regular_orders, list):
+            raise ExecutionError("Open regular-order response is invalid.")
+        if regular_orders:
+            raise ExecutionError(
+                "Open regular orders must be reconciled before the Demo capacity test."
+            )
+        existing_algos = client.open_algo_orders()
+        if not isinstance(existing_algos, list):
+            raise ExecutionError("Open Algo Order response is invalid.")
     if symbol is not None:
         occupied_symbols = {
             str(row.get("symbol")) for row in _active_positions(positions)
@@ -163,7 +167,8 @@ def run_demo_test(
             raise ExecutionError(
                 f"{symbol} already has a position or open Algo Order; refusing targeted entry."
             )
-    _validate_position_protection(positions, existing_algos)
+    if not read_only:
+        _validate_position_protection(positions, existing_algos)
 
     available_slots = MAX_OPEN_POSITIONS - open_position_count
     order_budget = min(max_orders, available_slots)
@@ -211,6 +216,19 @@ def run_demo_test(
             ),
             "signal_source": report.get("signal_source"),
         }
+    if read_only:
+        return {
+            "environment": "BINANCE USD-M FUTURES DEMO",
+            "status": "READ_ONLY_DIAGNOSTIC",
+            "order_submitted": False,
+            "symbols_scanned": symbols_scanned,
+            "open_position_count": open_position_count,
+            "max_open_positions": MAX_OPEN_POSITIONS,
+            "remaining_position_slots": available_slots,
+            "scan_diagnostics": scan_diagnostics,
+            "candidate_count": len(candidates),
+        }
+
     occupied_symbols = {
         str(row.get("symbol")) for row in _active_positions(positions)
     }
@@ -347,10 +365,17 @@ def main() -> int:
     try:
         print("Starting guarded Binance USD-M Futures DEMO capacity test.", flush=True)
         settings = Settings.from_env()
-        if not settings.demo_order_execution_enabled:
+        read_only = os.environ.get("DEMO_READ_ONLY_DIAGNOSTIC", "").strip().lower() == "true"
+        if read_only:
+            if settings.demo_order_execution_enabled:
+                raise ValueError(
+                    "Read-only diagnostic requires DEMO_ORDER_EXECUTION_ENABLED=false."
+                )
+        elif not settings.demo_order_execution_enabled:
             raise ValueError(
                 "Set DEMO_ORDER_EXECUTION_ENABLED=true locally to explicitly run "
-                "this Demo capacity test."
+                "this Demo capacity test, or use DEMO_READ_ONLY_DIAGNOSTIC=true "
+                "with order execution disabled for diagnostics."
             )
         raw_max_orders = os.environ.get("DEMO_MAX_ORDERS", "1")
         try:
@@ -405,7 +430,10 @@ def main() -> int:
                         })
                 market_stream.start()
                 result = run_demo_test(
-                    client, max_orders=max_orders, transaction_delta=transaction_store
+                    client,
+                    max_orders=max_orders,
+                    transaction_delta=transaction_store,
+                    read_only=read_only,
                 )
                 certified_symbols = sum(
                     1 for item in stream_symbols
@@ -432,7 +460,11 @@ def main() -> int:
             finally:
                 market_stream.stop()
         result = run_demo_test(
-            client, max_orders=max_orders, symbol=symbol, direction=direction
+            client,
+            max_orders=max_orders,
+            symbol=symbol,
+            direction=direction,
+            read_only=read_only,
         )
         print(json.dumps(result, indent=2), flush=True)
         return 0
