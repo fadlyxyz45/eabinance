@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import time
 
+from eabinance.aggtrade_stream import AggregateTradeStream
 from eabinance.capacity import count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
@@ -15,7 +16,8 @@ from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.market_memory import MarketBehaviorMemory
 from eabinance.position_manager import PositionManager
 from eabinance.runtime_lock import acquire_single_instance_lock
-from eabinance.scanner import scan_market
+from eabinance.scanner import eligible_usdm_symbols, scan_market
+from eabinance.transaction_delta import TransactionVolumeDelta
 
 SCAN_INTERVAL_SECONDS = 300
 POSITION_MONITOR_INTERVAL_SECONDS = 30
@@ -35,6 +37,12 @@ def main() -> int:
             os.getenv("BOT_LOCK_FILE", ".runtime/eabinance-scan.lock")
         )
         client = BinanceDemoReadOnlyClient(settings)
+        transaction_store = TransactionVolumeDelta(
+            os.getenv("TRANSACTION_DELTA_DB", ".runtime/transaction-volume-delta.sqlite3")
+        )
+        stream_symbols = eligible_usdm_symbols(client.exchange_info())
+        market_stream = AggregateTradeStream(stream_symbols, transaction_store)
+        market_stream.start()
         position_manager = PositionManager() if settings.demo_order_execution_enabled else None
         try:
             market_memory = MarketBehaviorMemory()
@@ -71,7 +79,10 @@ def main() -> int:
                 trailing_results = []
 
             if started >= next_scan:
-                report = scan_market(client, memory=market_memory)
+                report = scan_market(
+                    client, memory=market_memory, transaction_delta=transaction_store
+                )
+                report["aggregate_trade_stream"] = market_stream.status()
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
                     report["execution_results"] = execute_candidates(
