@@ -99,6 +99,8 @@ def run_demo_test(
             raise ValueError("direction must be LONG or SHORT.")
         if max_orders != 1:
             raise ValueError("an explicit symbol/direction test requires max_orders=1.")
+    target_symbol = symbol
+    target_direction = direction
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
     if client.position_mode().get("dualSidePosition") is not False:
         raise ExecutionError("Test requires ONE-WAY position mode.")
@@ -170,19 +172,22 @@ def run_demo_test(
     for candidate in candidates:
         if not isinstance(candidate, dict):
             continue
-        symbol = candidate.get("symbol")
-        if not isinstance(symbol, str) or not symbol:
+        candidate_symbol = candidate.get("symbol")
+        if not isinstance(candidate_symbol, str) or not candidate_symbol:
             continue
-        if symbol in occupied_symbols or symbol in algo_symbols or symbol in seen_symbols:
+        if (
+            candidate_symbol in occupied_symbols
+            or candidate_symbol in algo_symbols
+            or candidate_symbol in seen_symbols
+        ):
             continue
-        seen_symbols.add(symbol)
+        seen_symbols.add(candidate_symbol)
         eligible_candidates.append(candidate)
         if len(eligible_candidates) >= order_budget:
             break
     candidates = eligible_candidates
     print(
-        f"[3/4] Scan finished: {report.get('symbols_scanned', 0)} symbols; "
-        f"{len(candidates)} candidate slots selected.",
+        f"[3/4] Candidate selection complete: {len(candidates)} candidate slots selected.",
         flush=True,
     )
     if not candidates:
@@ -275,7 +280,8 @@ def run_demo_test(
         "order_submitted": bool(filled),
         "symbols_scanned": symbols_scanned,
         "requested_candidate": (
-            {"symbol": symbol, "direction": direction} if symbol is not None else None
+            {"symbol": target_symbol, "direction": target_direction}
+            if target_symbol is not None else None
         ),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "max_orders_requested": max_orders,
