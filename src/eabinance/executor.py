@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_UP
 from typing import Any
 from uuid import uuid4
 
@@ -64,6 +64,140 @@ def _positive_response_decimal(value: Any) -> Decimal | None:
     except (InvalidOperation, TypeError, ValueError):
         return None
     return number if number.is_finite() and number > 0 else None
+
+def _correct_post_fill_margin(
+    client: BinanceDemoReadOnlyClient,
+    *,
+    symbol: str,
+    direction: str,
+    quantity_step: Decimal,
+    min_quantity: Decimal,
+    max_quantity: Decimal,
+    min_notional: Decimal,
+    target_margin: Decimal,
+) -> dict[str, str]:
+    """Reduce excess initial margin once, then verify the remaining exchange position."""
+    try:
+        positions = client.position_risk()
+    except (BinanceAPIError, OSError, TypeError, ValueError) as exc:
+        raise ExecutionError(
+            f"{symbol} post-fill margin could not be read; protective orders remain active."
+        ) from exc
+    if not isinstance(positions, list):
+        raise ExecutionError(f"{symbol} position-risk response is invalid; protective orders remain active.")
+
+    row = next((item for item in positions if item.get("symbol") == symbol), None)
+    if row is None:
+        raise ExecutionError(f"{symbol} position disappeared during post-fill margin verification.")
+    try:
+        signed_quantity = Decimal(str(row.get("positionAmt", "0")))
+        actual_margin = Decimal(str(row.get("positionInitialMargin")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} post-fill position quantity or initial margin is invalid.") from None
+    if (
+        not signed_quantity.is_finite() or signed_quantity == 0
+        or not actual_margin.is_finite() or actual_margin <= 0
+    ):
+        raise ExecutionError(f"{symbol} post-fill position quantity or initial margin is invalid.")
+
+    expected_positive = direction == "LONG"
+    if (signed_quantity > 0) != expected_positive:
+        raise ExecutionError(f"{symbol} post-fill position direction does not match the submitted entry.")
+    original_quantity = abs(signed_quantity)
+    if actual_margin <= target_margin:
+        return {
+            "actual_margin_usdt": format(actual_margin, "f"),
+            "position_quantity": format(original_quantity, "f"),
+            "margin_reduced": "false",
+        }
+
+    if quantity_step <= 0 or min_quantity <= 0 or max_quantity <= 0 or target_margin <= 0:
+        raise ExecutionError(f"{symbol} exchange quantity filters or target margin are invalid.")
+    raw_reduction = original_quantity * (actual_margin - target_margin) / actual_margin
+    reduction_quantity = (
+        (raw_reduction / quantity_step).to_integral_value(rounding=ROUND_UP) * quantity_step
+    )
+    if reduction_quantity < min_quantity:
+        reduction_quantity = (
+            (min_quantity / quantity_step).to_integral_value(rounding=ROUND_UP) * quantity_step
+        )
+    remaining_quantity = original_quantity - reduction_quantity
+    if (
+        reduction_quantity < min_quantity or reduction_quantity > max_quantity
+        or reduction_quantity >= original_quantity or remaining_quantity < min_quantity
+        or reduction_quantity % quantity_step != 0 or remaining_quantity % quantity_step != 0
+    ):
+        raise ExecutionError(
+            f"{symbol} cannot reduce excess margin to {target_margin} USDT "
+            "without violating MARKET quantity filters; protective orders remain active."
+        )
+
+    try:
+        mark_price = _positive_response_decimal(client.mark_price(symbol).get("markPrice"))
+    except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError):
+        mark_price = None
+    if mark_price is None:
+        raise ExecutionError(f"{symbol} MARK_PRICE is unavailable for margin-reduction validation.")
+    if min_notional > 0 and reduction_quantity * mark_price < min_notional:
+        raise ExecutionError(
+            f"{symbol} required margin reduction is below the MARKET minimum notional; "
+            "protective orders remain active."
+        )
+
+    reduction_client_id = f"mrg-{uuid4().hex[:24]}"
+    submission_error: Exception | None = None
+    try:
+        client.close_market_position(
+            symbol=symbol,
+            side="SELL" if signed_quantity > 0 else "BUY",
+            quantity=format(reduction_quantity, "f"),
+            client_order_id=reduction_client_id,
+        )
+    except (BinanceAPIError, OSError) as exc:
+        submission_error = exc
+        try:
+            client.query_order(symbol, client_order_id=reduction_client_id)
+        except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError):
+            pass
+
+    try:
+        updated_positions = client.position_risk()
+    except (BinanceAPIError, OSError, TypeError, ValueError) as exc:
+        raise ExecutionError(
+            f"{symbol} margin-reduction outcome is unverified; protective orders remain active."
+        ) from (submission_error or exc)
+    if not isinstance(updated_positions, list):
+        raise ExecutionError(f"{symbol} updated position-risk response is invalid.")
+    updated_row = next((item for item in updated_positions if item.get("symbol") == symbol), None)
+    if updated_row is None:
+        raise ExecutionError(
+            f"{symbol} position disappeared after partial margin reduction; "
+            "protective orders remain active for reconciliation."
+        )
+    try:
+        updated_signed_quantity = Decimal(str(updated_row.get("positionAmt", "0")))
+        updated_margin = Decimal(str(updated_row.get("positionInitialMargin")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} updated position quantity or margin is invalid.") from None
+    if (
+        not updated_signed_quantity.is_finite() or updated_signed_quantity == 0
+        or (updated_signed_quantity > 0) != expected_positive
+        or not updated_margin.is_finite() or updated_margin <= 0
+        or abs(updated_signed_quantity) >= original_quantity
+    ):
+        raise ExecutionError(
+            f"{symbol} partial margin reduction was not exchange-confirmed; protective orders remain active."
+        )
+    if updated_margin > target_margin:
+        raise ExecutionError(
+            f"{symbol} actual initial margin remains {updated_margin} USDT after reduction "
+            f"(target {target_margin} USDT); protective orders remain active."
+        )
+    return {
+        "actual_margin_usdt": format(updated_margin, "f"),
+        "position_quantity": format(abs(updated_signed_quantity), "f"),
+        "margin_reduced": "true",
+    }
 
 
 def _validate_trigger_against_mark(
@@ -520,6 +654,16 @@ def execute_candidate(
             f"{cleanup_detail}protection_failure={cause_detail}"
         ) from exc
 
+    margin_verification = _correct_post_fill_margin(
+        client,
+        symbol=symbol,
+        direction=direction,
+        quantity_step=step,
+        min_quantity=min_qty,
+        max_quantity=max_qty,
+        min_notional=min_notional,
+        target_margin=sizing["margin"],
+    )
     return {
         "symbol": symbol,
         "direction": direction,
@@ -535,6 +679,9 @@ def execute_candidate(
         "current_leverage": str(leverage),
         "target_leverage": TARGET_LEVERAGE,
         "margin_target_usdt": str(sizing["margin"]),
+        "actual_margin_usdt": margin_verification["actual_margin_usdt"],
+        "post_fill_position_quantity": margin_verification["position_quantity"],
+        "margin_reduced": margin_verification["margin_reduced"],
         "estimated_notional_usdt": str(sizing["estimated_notional"]),
         "stop_loss": str(bracket["stop_loss"]),
         "take_profit": str(bracket["take_profit"]),
