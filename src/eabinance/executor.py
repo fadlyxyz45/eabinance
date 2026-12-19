@@ -322,7 +322,7 @@ def execute_candidate(
         # Preserve sanitized Binance API diagnostics so a Demo rejection can be
         # fixed from evidence. BinanceAPIError exposes only HTTP status, code and
         # the documented message; never include request parameters or response body.
-        if isinstance(exc, BinanceAPIError):
+        if isinstance(exc, (BinanceAPIError, ExecutionError)):
             cause_detail = str(exc)
         else:
             cause_detail = f"cause_type={type(exc).__name__}"
