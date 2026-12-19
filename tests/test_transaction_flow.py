@@ -15,6 +15,7 @@ def make_bars(interval="5m", *, direction="buy", count=12):
         result.append({
             "status": "VALID",
             "open_time_ms": 1_000_000 + index * width,
+            "cvd_start_time_ms": 1_000_000,
             "taker_buy_base": str(buy),
             "taker_sell_base": str(sell),
             "cvd_base": str(cvd),
