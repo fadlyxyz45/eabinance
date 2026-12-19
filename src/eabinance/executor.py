@@ -11,12 +11,37 @@ from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.sizing import calculate_order_size
+from eabinance.order_audit import OrderAuditJournal
 
 TARGET_LEVERAGE = 3
 
 
 class ExecutionError(RuntimeError):
     """An entry or its required protective orders could not be completed safely."""
+
+
+def _audit_event(
+    journal: OrderAuditJournal,
+    *,
+    correlation_id: str,
+    symbol: str,
+    event_type: str,
+    details: dict[str, Any] | None = None,
+    required: bool = False,
+) -> None:
+    """Record an event; only pre-submit intent is fail-closed."""
+    try:
+        journal.append(
+            correlation_id=correlation_id,
+            symbol=symbol,
+            event_type=event_type,
+            details=details,
+        )
+    except Exception as exc:
+        if required:
+            raise ExecutionError(
+                f"{symbol} audit journal unavailable before MARKET submission; refusing entry."
+            ) from exc
 
 
 def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
@@ -383,6 +408,14 @@ def execute_candidate(
     if not isinstance(symbol, str) or direction not in {"LONG", "SHORT"}:
         raise ValueError("candidate must contain a valid symbol and LONG/SHORT direction.")
 
+    audit = OrderAuditJournal()
+    correlation_id = f"exec-{uuid4().hex}"
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="CANDIDATE_RECEIVED",
+        details={"direction": direction},
+    )
+
     mode = client.position_mode()
     if mode.get("dualSidePosition") is not False:
         raise ExecutionError("Execution requires Binance ONE-WAY position mode.")
@@ -456,6 +489,18 @@ def execute_candidate(
 
     order_side = "BUY" if direction == "LONG" else "SELL"
     client_order_id = f"flow-{uuid4().hex[:24]}"
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="MARKET_SUBMISSION_INTENT",
+        details={
+            "side": order_side,
+            "quantity": format(sizing["quantity"], "f"),
+            "client_order_id": client_order_id,
+            "leverage": str(leverage),
+            "target_margin_usdt": str(sizing["margin"]),
+        },
+        required=True,
+    )
     try:
         entry = client.place_market_order(
             symbol=symbol,
@@ -513,6 +558,17 @@ def execute_candidate(
             f"{symbol} MARKET order did not confirm a valid fill quantity; "
             "exchange position state was reconciled and the order must not be retried blindly."
         )
+
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="ENTRY_FILL_CONFIRMED",
+        details={
+            "order_id": entry.get("orderId"),
+            "order_status": order_status,
+            "executed_quantity": str(executed_quantity),
+            "average_fill_price": str(entry.get("avgPrice", "")),
+        },
+    )
 
     # Any positive fill must receive protective orders, even if Binance reports
     # PARTIALLY_FILLED or another terminal status after a partial execution.
@@ -584,6 +640,11 @@ def execute_candidate(
             trigger_price=format(bracket["stop_loss"], "f"),
             client_algo_id=sl_client_id,
         )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="STOP_LOSS_CONFIRMED",
+            details={"algo_id": sl_order.get("algoId"), "trigger_price": str(bracket["stop_loss"])},
+        )
         _validate_trigger_against_mark(
             client, symbol=symbol, direction=direction,
             order_type="TAKE_PROFIT_MARKET", trigger_price=bracket["take_profit"],
@@ -595,6 +656,11 @@ def execute_candidate(
             trigger_price=format(bracket["take_profit"], "f"),
             client_algo_id=tp_client_id,
         )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="TAKE_PROFIT_CONFIRMED",
+            details={"algo_id": tp_order.get("algoId"), "trigger_price": str(bracket["take_profit"])},
+        )
 
         # Keep the runtime trailing manager's durable state aligned with the
         # exchange-confirmed initial STOP_MARKET before reporting success.
@@ -604,6 +670,11 @@ def execute_candidate(
             symbol=symbol, direction=direction, entry_price=fill_price,
             best_price=fill_price, stop_algo_id=int(sl_order["algoId"]),
             stop_price=bracket["stop_loss"],
+        )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="PROTECTIVE_STATE_PERSISTED",
+            details={"stop_algo_id": sl_order.get("algoId"), "take_profit_algo_id": tp_order.get("algoId")},
         )
     except Exception as exc:
         # Keep any accepted STOP_MARKET active until the exchange confirms that
@@ -654,6 +725,11 @@ def execute_candidate(
             f"{cleanup_detail}protection_failure={cause_detail}"
         ) from exc
 
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="BRACKET_SETUP_COMPLETED",
+        details={"stop_algo_id": sl_order.get("algoId"), "take_profit_algo_id": tp_order.get("algoId")},
+    )
     margin_verification = _correct_post_fill_margin(
         client,
         symbol=symbol,
@@ -663,6 +739,20 @@ def execute_candidate(
         max_quantity=max_qty,
         min_notional=min_notional,
         target_margin=sizing["margin"],
+    )
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="POST_FILL_MARGIN_VERIFIED",
+        details={
+            "actual_margin_usdt": margin_verification["actual_margin_usdt"],
+            "position_quantity": margin_verification["position_quantity"],
+            "margin_reduced": margin_verification["margin_reduced"],
+        },
+    )
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="EXECUTION_COMPLETED",
+        details={"status": order_status, "net_reward_risk": str(bracket["net_reward_risk"])},
     )
     return {
         "symbol": symbol,
