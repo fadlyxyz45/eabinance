@@ -238,7 +238,7 @@ class TransactionVolumeDelta:
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
-            coverage_start = from_ms if from_ms is not None else int(first_trade_time)
+            coverage_start = from_ms if from_ms is not None else 0
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
                     gap_detected,reconciled_through_ms,reconciled_from_ms)
@@ -320,8 +320,10 @@ class TransactionVolumeDelta:
         # trades were omitted from this window, including intervals before
         # the first trade. Older databases without this field remain
         # conservative and start coverage at their first stored trade.
-        coverage_start_ms = reconciled_from or first_trade_time_ms
-        cvd_start_time_ms = coverage_start_ms - (coverage_start_ms % width)
+        if reconciled_from:
+            cvd_start_time_ms = reconciled_from - (reconciled_from % width)
+        else:
+            cvd_start_time_ms = first_trade_time_ms
 
         # A missing aggregate-trade bucket is a genuine zero-trade interval,
         # not a missing data interval: REST reconciliation has already proven
