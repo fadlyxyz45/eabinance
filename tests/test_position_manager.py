@@ -267,3 +267,15 @@ def test_already_crossed_active_exchange_stop_triggers_emergency_close(tmp_path)
     assert client.closed[0]["side"] == "SELL"
     assert client.placed == []
     assert client.canceled == []
+
+
+def test_string_close_position_true_is_accepted_from_binance(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    client = FakeManagerClient(mark="100")
+    client.orders[0]["closePosition"] = "true"
+
+    result = PositionManager(store).monitor(client)
+
+    assert result[0]["status"] == "INITIAL_STOP_RETAINED"
+    assert store.get("BTCUSDT")["stop_algo_id"] == 10
+    assert client.closed == []
