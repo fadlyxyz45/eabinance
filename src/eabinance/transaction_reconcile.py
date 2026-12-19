@@ -144,27 +144,40 @@ class AggregateTradeReconciler:
         inserted = 0
         pages = 0
         latest_id = bounds["last_id"]
+        cutoff_reached = False
         while pages < self.max_pages:
             rows = self.client.agg_trades(symbol, from_id=cursor, limit=self.page_limit)
             pages += 1
             if not rows:
                 break
             expected = cursor
+            accepted_count = 0
             for row in rows:
+                if not isinstance(row, dict):
+                    raise ReconciliationError("REST returned a malformed aggregate trade")
                 aggregate_id = row.get("a")
+                trade_time = row.get("T")
                 if isinstance(aggregate_id, bool) or not isinstance(aggregate_id, int):
                     raise ReconciliationError("REST returned an invalid aggregate trade ID")
+                if isinstance(trade_time, bool) or not isinstance(trade_time, int):
+                    raise ReconciliationError("REST returned an invalid aggregate trade timestamp")
+                if trade_time > through_ms:
+                    cutoff_reached = True
+                    break
                 if aggregate_id != expected:
                     raise ReconciliationError(
                         f"REST aggregate trade sequence is discontinuous at {expected}"
                     )
                 expected += 1
+                accepted_count += 1
             inserted += sum(
-                int(self.store.ingest(symbol, row, source="rest")) for row in rows
+                int(self.store.ingest(symbol, row, source="rest"))
+                for row in rows[:accepted_count]
             )
-            latest_id = expected - 1
-            cursor = expected
-            if len(rows) < self.page_limit:
+            if accepted_count:
+                latest_id = expected - 1
+                cursor = expected
+            if cutoff_reached or len(rows) < self.page_limit:
                 break
         else:
             raise ReconciliationError("REST reconciliation exceeded its page safety limit")
@@ -178,10 +191,13 @@ class AggregateTradeReconciler:
             raise ReconciliationError("stored aggregate-trade range disappeared")
         if final_bounds["count"] != final_bounds["last_id"] - final_bounds["first_id"] + 1:
             raise ReconciliationError("stored aggregate-trade IDs still contain a gap")
+        # The websocket may concurrently persist trades newer than this fixed
+        # REST snapshot. Do not certify that snapshot against a moving cursor;
+        # the next cycle will reconcile again with a newer cutoff.
+        if final_bounds["last_trade_time_ms"] > through_ms:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
         if final_bounds["last_id"] != latest_id:
             raise ReconciliationError("stored cursor advanced beyond REST-confirmed aggregate IDs")
-        if final_bounds["last_trade_time_ms"] > through_ms:
-            raise ReconciliationError("REST returned a trade newer than the requested cutoff")
         if through_ms - final_bounds["last_trade_time_ms"] > MAX_TRADE_AGE_MS:
             return {"reconciled": False, "inserted": inserted, "pages": pages}
         self.store.mark_reconciled(
