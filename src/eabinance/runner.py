@@ -46,7 +46,7 @@ def main() -> int:
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
                     report["execution_results"] = execute_candidates(
-                        client, report["selected_candidates"]
+                        client, report["ranked_candidates"]
                     )
                     report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
                     report["execution_mode"] = "MARKET - DEMO ONLY"
