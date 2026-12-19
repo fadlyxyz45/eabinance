@@ -10,8 +10,8 @@ from uuid import uuid4
 from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
-from eabinance.sizing import calculate_order_size
 from eabinance.order_audit import OrderAuditJournal
+from eabinance.sizing import calculate_order_size
 
 TARGET_LEVERAGE = 3
 
