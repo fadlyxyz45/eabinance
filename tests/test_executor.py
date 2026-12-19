@@ -655,7 +655,7 @@ def test_aggtrade_candidate_requires_transaction_store_before_market_submission(
 
 def test_aggtrade_candidate_is_blocked_when_fresh_transaction_flow_disagrees():
     class FreshTransactionStore:
-        def aggregate(self, symbol, interval, *, now_ms):
+        def aggregate(self, symbol, interval, *, now_ms, max_bars=None):
             width = 300_000 if interval == "5m" else 900_000
             first_start = (now_ms // width) * width - 12 * width
             cvd = Decimal(0)
