@@ -244,4 +244,4 @@ def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
     assert result["reconciled"] is True
     bounds = store.reconciliation_bounds("BTCUSDT")
     assert bounds["reconciled_from_ms"] == 50_000
-    assert bounds["unresolved_gaps"] == 0
+    assert bounds["unresolved_gaps"] == 1
