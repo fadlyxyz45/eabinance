@@ -10,22 +10,11 @@ from typing import Any
 import requests
 
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
-from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
+from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient, api_bool
 from eabinance.config import Settings
 from eabinance.executor import ExecutionError, execute_candidates
 from eabinance.position_manager import PositionManager
 from eabinance.scanner import scan_market
-
-
-def _api_bool(value: Any) -> bool:
-    """Normalize Binance boolean fields across JSON and string responses."""
-    if value is True:
-        return True
-    if isinstance(value, str):
-        return value.strip().lower() == "true"
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value == 1
-    return False
 
 
 def run_demo_test(client: Any) -> dict[str, Any]:
@@ -102,7 +91,7 @@ def run_demo_test(client: Any) -> dict[str, Any]:
             str(order.get("orderType", order.get("type", ""))).upper()
             for order in active_algos
             if order.get("algoStatus", "NEW") == "NEW"
-            and _api_bool(order.get("closePosition"))
+            and api_bool(order.get("closePosition"))
         }
         missing = {"STOP_MARKET", "TAKE_PROFIT_MARKET"} - confirmed_types
         if missing:
