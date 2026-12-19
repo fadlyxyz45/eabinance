@@ -15,13 +15,15 @@ def candle_rows():
 
 
 class FakeClient:
-    def __init__(self, *, fail_tp=False, positions=None):
+    def __init__(self, *, fail_tp=False, positions=None, available_balance="100"):
         self.fail_tp = fail_tp
         self.positions = positions or []
+        self.available_balance = available_balance
         self.posts = []
         self.leverage_updates = []
         self.canceled = []
         self.closed = []
+        self.algos = {}
 
     def position_mode(self):
         return {"dualSidePosition": False}
@@ -33,7 +35,10 @@ class FakeClient:
         return {"canTrade": True, "multiAssetsMargin": False}
 
     def account(self):
-        return {"positions": self.positions}
+        account = {"positions": self.positions}
+        if self.available_balance is not None:
+            account["availableBalance"] = self.available_balance
+        return account
 
     def open_orders(self):
         return []
@@ -84,10 +89,26 @@ class FakeClient:
         self.posts.append((kwargs["order_type"], kwargs))
         if self.fail_tp and kwargs["order_type"] == "TAKE_PROFIT_MARKET":
             raise RuntimeError("simulated TP rejection")
-        return {"algoId": 22 if kwargs["order_type"] == "STOP_MARKET" else 23, "algoStatus": "NEW"}
+        algo_id = 22 if kwargs["order_type"] == "STOP_MARKET" else 23
+        order = {
+            "algoId": algo_id,
+            "clientAlgoId": kwargs.get("client_algo_id"),
+            "algoStatus": "NEW",
+        }
+        self.algos[kwargs.get("client_algo_id")] = order
+        return order
+
+    def query_algo_order(self, symbol, *, algo_id=None, client_algo_id=None):
+        order = self.algos.get(client_algo_id)
+        if order is None:
+            raise BinanceAPIError("Binance Demo returned HTTP 400; Binance code -2013; Order does not exist.")
+        return dict(order)
 
     def cancel_algo_order(self, **kwargs):
         self.canceled.append(kwargs)
+        for order in self.algos.values():
+            if order["algoId"] == kwargs["algo_id"]:
+                order["algoStatus"] = "CANCELED"
         return {"algoId": kwargs["algo_id"]}
 
     def close_market_position(self, **kwargs):
@@ -318,3 +339,56 @@ def test_market_order_sizing_prefers_market_lot_size_filter():
         Decimal("0.1"), Decimal("0.1"), Decimal(100),
         Decimal("0.01"), Decimal(5),
     )
+
+
+
+@pytest.mark.parametrize("balance", ["0", "49.99", None, "NaN", "-1"])
+def test_market_entry_is_blocked_when_available_balance_is_not_sufficient(balance):
+    client = FakeClient(available_balance=balance)
+
+    with pytest.raises(ExecutionError, match="availableBalance"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert client.posts == []
+
+
+@pytest.mark.parametrize("order_type", ["STOP_MARKET", "TAKE_PROFIT_MARKET"])
+def test_ambiguous_algo_post_is_reconciled_by_client_algo_id_without_retry(order_type):
+    class AcceptedThenTimeoutClient(FakeClient):
+        def place_algo_order(self, **kwargs):
+            response = super().place_algo_order(**kwargs)
+            if kwargs["order_type"] == order_type:
+                raise BinanceAPIError(
+                    "Binance Demo POST outcome is unknown; reconcile order state before retrying."
+                )
+            return response
+
+    client = AcceptedThenTimeoutClient()
+    result = execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert result["status"] == "FILLED_AND_PROTECTED"
+    submitted = [item for item in client.posts if item[0] == order_type]
+    assert len(submitted) == 1
+    assert submitted[0][1]["client_algo_id"].startswith(
+        "sl-" if order_type == "STOP_MARKET" else "tp-"
+    )
+
+
+def test_ambiguous_algo_post_with_unavailable_query_closes_position_and_verifies_cleanup():
+    class UnknownAlgoOutcomeClient(FakeClient):
+        def place_algo_order(self, **kwargs):
+            if kwargs["order_type"] == "STOP_MARKET":
+                # Simulate Binance accepting the order while its response is lost.
+                super().place_algo_order(**kwargs)
+                raise BinanceAPIError("Binance Demo POST outcome is unknown")
+            return super().place_algo_order(**kwargs)
+
+        def query_algo_order(self, symbol, *, algo_id=None, client_algo_id=None):
+            raise BinanceAPIError("Binance Demo GET failed at the transport layer.")
+
+    client = UnknownAlgoOutcomeClient()
+    with pytest.raises(ExecutionError, match="cleanup errors"):
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert len(client.closed) == 1
+    assert client.canceled == []
