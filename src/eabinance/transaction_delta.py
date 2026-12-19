@@ -230,7 +230,7 @@ class TransactionVolumeDelta:
                    FROM agg_trade WHERE symbol=?""",
                 (symbol,),
             ).fetchone()
-            first_id, max_id, row_count, max_trade_time, first_trade_time = bounds
+            first_id, max_id, row_count, max_trade_time, _first_trade_time = bounds
             if first_id is None or max_id != last_aggregate_id:
                 raise ValueError("reconciliation does not cover the stored aggregate-ID range")
             if row_count != last_aggregate_id - first_id + 1:
