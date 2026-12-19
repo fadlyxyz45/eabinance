@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal
 from typing import Any
 
@@ -123,7 +124,7 @@ def scan_market(
                     m5_delta_ratio=str(signal["m5_delta_ratio"]),
                     m15_delta_ratio=str(signal["m15_delta_ratio"]),
                 )
-            except (OSError, ValueError, TypeError):
+            except (OSError, sqlite3.Error, ValueError, TypeError):
                 # Memory is advisory; a memory-store outage must not turn a
                 # valid market scan into a false execution veto or approval.
                 market_memory_errors.append(symbol)
