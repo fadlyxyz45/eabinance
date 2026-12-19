@@ -12,8 +12,8 @@ from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.flow import analyze_timeframe_flow, combine_order_flow
 from eabinance.order_audit import OrderAuditJournal
-from eabinance.sizing import calculate_order_size
 from eabinance.scanner import _transaction_bar_rejection_reason
+from eabinance.sizing import calculate_order_size
 from eabinance.transaction_delta import TransactionVolumeDelta
 from eabinance.transaction_flow import analyze_transaction_bars
 
