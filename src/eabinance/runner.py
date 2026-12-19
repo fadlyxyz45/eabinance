@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 
@@ -11,6 +12,7 @@ from eabinance.capacity import count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
 from eabinance.config import Settings
 from eabinance.executor import ExecutionError, execute_candidates
+from eabinance.market_memory import MarketBehaviorMemory
 from eabinance.position_manager import PositionManager
 from eabinance.runtime_lock import acquire_single_instance_lock
 from eabinance.scanner import scan_market
@@ -34,6 +36,11 @@ def main() -> int:
         )
         client = BinanceDemoReadOnlyClient(settings)
         position_manager = PositionManager() if settings.demo_order_execution_enabled else None
+        try:
+            market_memory = MarketBehaviorMemory()
+        except (OSError, sqlite3.Error) as exc:
+            market_memory = None
+            print(f"Market behavior memory unavailable; continuing without advisory memory: {exc}", file=sys.stderr)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"Scanner configuration failed: {exc}", file=sys.stderr)
         return 1
@@ -64,7 +71,7 @@ def main() -> int:
                 trailing_results = []
 
             if started >= next_scan:
-                report = scan_market(client)
+                report = scan_market(client, memory=market_memory)
                 if settings.demo_order_execution_enabled:
                     report["trailing_management"] = trailing_results
                     report["execution_results"] = execute_candidates(

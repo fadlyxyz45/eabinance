@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal
 from typing import Any
 
 from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, count_open_positions
 from eabinance.client import BinanceDemoReadOnlyClient
 from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
+from eabinance.market_memory import MarketBehaviorMemory
 
 KLINE_LIMIT = 13  # 12 completed candles plus the currently forming candle.
+MAX_M5_CANDLE_AGE_MS = 600_000
+MAX_M15_CANDLE_AGE_MS = 1_800_000
 
 
 def eligible_usdm_symbols(exchange_info: dict[str, Any]) -> list[str]:
@@ -35,6 +39,7 @@ def scan_market(
     client: BinanceDemoReadOnlyClient,
     *,
     min_delta_ratio: Decimal | str | float = Decimal("0.05"),
+    memory: MarketBehaviorMemory | None = None,
 ) -> dict[str, Any]:
     """Scan every eligible symbol and rank aligned M5/M15 taker-flow candidates.
 
@@ -42,6 +47,14 @@ def scan_market(
     A public API failure aborts the scan instead of silently reporting a partial
     market scan as complete. This function never submits or changes an order.
     """
+    server_clock = client.server_time()
+    try:
+        server_time_ms = int(server_clock["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Binance server time is missing or invalid; refusing stale-data assessment.") from None
+    if server_time_ms <= 0:
+        raise ValueError("Binance server time is invalid; refusing stale-data assessment.")
+
     info = client.exchange_info()
     symbols = eligible_usdm_symbols(info)
     account = client.account()
@@ -53,13 +66,32 @@ def scan_market(
     candidates: list[dict[str, Any]] = []
     rejected = 0
     invalid_candle_symbols: list[str] = []
+    market_memory_errors: list[str] = []
+    stale_candle_symbols: list[str] = []
     for symbol in symbols:
         m5_rows = client.klines(symbol, "5m", KLINE_LIMIT)
         m15_rows = client.klines(symbol, "15m", KLINE_LIMIT)
         if len(m5_rows) < KLINE_LIMIT or len(m15_rows) < KLINE_LIMIT:
             rejected += 1
             continue
-        # Exclude the current, incomplete candle on both timeframes.
+        # Exclude the current, incomplete candle and reject stale/future data.
+        try:
+            m5_close_time = int(m5_rows[-2][6])
+            m15_close_time = int(m15_rows[-2][6])
+        except (IndexError, TypeError, ValueError):
+            rejected += 1
+            invalid_candle_symbols.append(symbol)
+            continue
+        m5_age = server_time_ms - m5_close_time
+        m15_age = server_time_ms - m15_close_time
+        if (
+            m5_age < 0 or m15_age < 0
+            or m5_age > MAX_M5_CANDLE_AGE_MS
+            or m15_age > MAX_M15_CANDLE_AGE_MS
+        ):
+            rejected += 1
+            stale_candle_symbols.append(symbol)
+            continue
         try:
             m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=min_delta_ratio)
             m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=min_delta_ratio)
@@ -73,15 +105,30 @@ def scan_market(
         if signal is None:
             rejected += 1
             continue
-        candidates.append(
-            {
-                "symbol": symbol,
-                "direction": signal["direction"],
-                "score": str(signal["score"]),
-                "m5_delta_ratio": str(signal["m5_delta_ratio"]),
-                "m15_delta_ratio": str(signal["m15_delta_ratio"]),
-            }
-        )
+        candidate = {
+            "symbol": symbol,
+            "direction": signal["direction"],
+            "score": str(signal["score"]),
+            "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+            "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+        }
+        if memory is not None:
+            # Binance kline index 0 is open time and index 4 is close price.
+            # Use the last completed M5 candle, never the forming candle.
+            try:
+                candidate["market_memory"] = memory.observe(
+                    symbol=symbol,
+                    observed_at_ms=int(m5_rows[-2][0]),
+                    direction=str(signal["direction"]),
+                    reference_price=str(m5_rows[-2][4]),
+                    m5_delta_ratio=str(signal["m5_delta_ratio"]),
+                    m15_delta_ratio=str(signal["m15_delta_ratio"]),
+                )
+            except (OSError, sqlite3.Error, ValueError, TypeError):
+                # Memory is advisory; a memory-store outage must not turn a
+                # valid market scan into a false execution veto or approval.
+                market_memory_errors.append(symbol)
+        candidates.append(candidate)
 
     candidates.sort(key=lambda item: Decimal(item["score"]), reverse=True)
     return {
@@ -91,6 +138,8 @@ def scan_market(
         "signals_found": len(candidates),
         "signals_rejected_or_unaligned": rejected,
         "invalid_candle_symbols": invalid_candle_symbols,
+        "stale_candle_symbols": stale_candle_symbols,
+        "market_memory_errors": market_memory_errors,
         "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
         "available_slots": slots,

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
 from eabinance.bracket import build_bracket
 from eabinance.capacity import MAX_OPEN_POSITIONS, count_open_positions
 from eabinance.client import BinanceAPIError, BinanceDemoReadOnlyClient
+from eabinance.flow import analyze_timeframe_flow, combine_order_flow
+from eabinance.order_audit import OrderAuditJournal
 from eabinance.sizing import calculate_order_size
 
 TARGET_LEVERAGE = 3
@@ -17,6 +19,66 @@ TARGET_LEVERAGE = 3
 
 class ExecutionError(RuntimeError):
     """An entry or its required protective orders could not be completed safely."""
+
+
+def _audit_event(
+    journal: OrderAuditJournal,
+    *,
+    correlation_id: str,
+    symbol: str,
+    event_type: str,
+    details: dict[str, Any] | None = None,
+    required: bool = False,
+) -> None:
+    """Record an event; only pre-submit intent is fail-closed."""
+    try:
+        journal.append(
+            correlation_id=correlation_id,
+            symbol=symbol,
+            event_type=event_type,
+            details=details,
+        )
+    except Exception as exc:
+        if required:
+            raise ExecutionError(
+                f"{symbol} audit journal unavailable before MARKET submission; refusing entry."
+            ) from exc
+
+
+def _validate_fresh_order_flow(
+    client: BinanceDemoReadOnlyClient,
+    *,
+    symbol: str,
+    expected_direction: str,
+) -> dict[str, str]:
+    """Independently revalidate aligned M5/M15 flow immediately before entry."""
+    try:
+        server_time_ms = int(client.server_time()["serverTime"])
+        m5_rows = client.klines(symbol, "5m", 13)
+        m15_rows = client.klines(symbol, "15m", 13)
+        if server_time_ms <= 0 or len(m5_rows) < 13 or len(m15_rows) < 13:
+            raise ExecutionError(f"{symbol} fresh flow data is incomplete; refusing MARKET entry.")
+        m5_age = server_time_ms - int(m5_rows[-2][6])
+        m15_age = server_time_ms - int(m15_rows[-2][6])
+        if m5_age < 0 or m5_age > 600_000 or m15_age < 0 or m15_age > 1_800_000:
+            raise ExecutionError(f"{symbol} fresh flow candles are stale or future-dated; refusing MARKET entry.")
+        m5 = analyze_timeframe_flow(m5_rows[:-1], min_delta_ratio=Decimal("0.05"))
+        m15 = analyze_timeframe_flow(m15_rows[:-1], min_delta_ratio=Decimal("0.05"))
+        signal = combine_order_flow(m5, m15)
+    except ExecutionError:
+        raise
+    except (BinanceAPIError, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ExecutionError(f"{symbol} fresh M5/M15 flow could not be validated; refusing MARKET entry.") from exc
+    if signal is None or signal["direction"] != expected_direction:
+        raise ExecutionError(
+            f"{symbol} M5/M15 order flow no longer confirms {expected_direction}; refusing MARKET entry."
+        )
+    return {
+        "direction": str(signal["direction"]),
+        "score": str(signal["score"]),
+        "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+        "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+    }
 
 
 def _symbol_info(exchange_info: dict[str, Any], symbol: str) -> dict[str, Any]:
@@ -64,6 +126,140 @@ def _positive_response_decimal(value: Any) -> Decimal | None:
     except (InvalidOperation, TypeError, ValueError):
         return None
     return number if number.is_finite() and number > 0 else None
+
+def _correct_post_fill_margin(
+    client: BinanceDemoReadOnlyClient,
+    *,
+    symbol: str,
+    direction: str,
+    quantity_step: Decimal,
+    min_quantity: Decimal,
+    max_quantity: Decimal,
+    min_notional: Decimal,
+    target_margin: Decimal,
+) -> dict[str, str]:
+    """Reduce excess initial margin once, then verify the remaining exchange position."""
+    try:
+        positions = client.position_risk()
+    except (BinanceAPIError, OSError, TypeError, ValueError) as exc:
+        raise ExecutionError(
+            f"{symbol} post-fill margin could not be read; protective orders remain active."
+        ) from exc
+    if not isinstance(positions, list):
+        raise ExecutionError(f"{symbol} position-risk response is invalid; protective orders remain active.")
+
+    row = next((item for item in positions if item.get("symbol") == symbol), None)
+    if row is None:
+        raise ExecutionError(f"{symbol} position disappeared during post-fill margin verification.")
+    try:
+        signed_quantity = Decimal(str(row.get("positionAmt", "0")))
+        actual_margin = Decimal(str(row.get("positionInitialMargin")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} post-fill position quantity or initial margin is invalid.") from None
+    if (
+        not signed_quantity.is_finite() or signed_quantity == 0
+        or not actual_margin.is_finite() or actual_margin <= 0
+    ):
+        raise ExecutionError(f"{symbol} post-fill position quantity or initial margin is invalid.")
+
+    expected_positive = direction == "LONG"
+    if (signed_quantity > 0) != expected_positive:
+        raise ExecutionError(f"{symbol} post-fill position direction does not match the submitted entry.")
+    original_quantity = abs(signed_quantity)
+    if actual_margin <= target_margin:
+        return {
+            "actual_margin_usdt": format(actual_margin, "f"),
+            "position_quantity": format(original_quantity, "f"),
+            "margin_reduced": "false",
+        }
+
+    if quantity_step <= 0 or min_quantity <= 0 or max_quantity <= 0 or target_margin <= 0:
+        raise ExecutionError(f"{symbol} exchange quantity filters or target margin are invalid.")
+    raw_reduction = original_quantity * (actual_margin - target_margin) / actual_margin
+    reduction_quantity = (
+        (raw_reduction / quantity_step).to_integral_value(rounding=ROUND_UP) * quantity_step
+    )
+    if reduction_quantity < min_quantity:
+        reduction_quantity = (
+            (min_quantity / quantity_step).to_integral_value(rounding=ROUND_UP) * quantity_step
+        )
+    remaining_quantity = original_quantity - reduction_quantity
+    if (
+        reduction_quantity < min_quantity or reduction_quantity > max_quantity
+        or reduction_quantity >= original_quantity or remaining_quantity < min_quantity
+        or reduction_quantity % quantity_step != 0 or remaining_quantity % quantity_step != 0
+    ):
+        raise ExecutionError(
+            f"{symbol} cannot reduce excess margin to {target_margin} USDT "
+            "without violating MARKET quantity filters; protective orders remain active."
+        )
+
+    try:
+        mark_price = _positive_response_decimal(client.mark_price(symbol).get("markPrice"))
+    except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError):
+        mark_price = None
+    if mark_price is None:
+        raise ExecutionError(f"{symbol} MARK_PRICE is unavailable for margin-reduction validation.")
+    if min_notional > 0 and reduction_quantity * mark_price < min_notional:
+        raise ExecutionError(
+            f"{symbol} required margin reduction is below the MARKET minimum notional; "
+            "protective orders remain active."
+        )
+
+    reduction_client_id = f"mrg-{uuid4().hex[:24]}"
+    submission_error: Exception | None = None
+    try:
+        client.close_market_position(
+            symbol=symbol,
+            side="SELL" if signed_quantity > 0 else "BUY",
+            quantity=format(reduction_quantity, "f"),
+            client_order_id=reduction_client_id,
+        )
+    except (BinanceAPIError, OSError) as exc:
+        submission_error = exc
+        try:
+            client.query_order(symbol, client_order_id=reduction_client_id)
+        except (BinanceAPIError, OSError, AttributeError, TypeError, ValueError):
+            pass
+
+    try:
+        updated_positions = client.position_risk()
+    except (BinanceAPIError, OSError, TypeError, ValueError) as exc:
+        raise ExecutionError(
+            f"{symbol} margin-reduction outcome is unverified; protective orders remain active."
+        ) from (submission_error or exc)
+    if not isinstance(updated_positions, list):
+        raise ExecutionError(f"{symbol} updated position-risk response is invalid.")
+    updated_row = next((item for item in updated_positions if item.get("symbol") == symbol), None)
+    if updated_row is None:
+        raise ExecutionError(
+            f"{symbol} position disappeared after partial margin reduction; "
+            "protective orders remain active for reconciliation."
+        )
+    try:
+        updated_signed_quantity = Decimal(str(updated_row.get("positionAmt", "0")))
+        updated_margin = Decimal(str(updated_row.get("positionInitialMargin")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ExecutionError(f"{symbol} updated position quantity or margin is invalid.") from None
+    if (
+        not updated_signed_quantity.is_finite() or updated_signed_quantity == 0
+        or (updated_signed_quantity > 0) != expected_positive
+        or not updated_margin.is_finite() or updated_margin <= 0
+        or abs(updated_signed_quantity) >= original_quantity
+    ):
+        raise ExecutionError(
+            f"{symbol} partial margin reduction was not exchange-confirmed; protective orders remain active."
+        )
+    if updated_margin > target_margin:
+        raise ExecutionError(
+            f"{symbol} actual initial margin remains {updated_margin} USDT after reduction "
+            f"(target {target_margin} USDT); protective orders remain active."
+        )
+    return {
+        "actual_margin_usdt": format(updated_margin, "f"),
+        "position_quantity": format(abs(updated_signed_quantity), "f"),
+        "margin_reduced": "true",
+    }
 
 
 def _validate_trigger_against_mark(
@@ -249,6 +445,14 @@ def execute_candidate(
     if not isinstance(symbol, str) or direction not in {"LONG", "SHORT"}:
         raise ValueError("candidate must contain a valid symbol and LONG/SHORT direction.")
 
+    audit = OrderAuditJournal()
+    correlation_id = f"exec-{uuid4().hex}"
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="CANDIDATE_RECEIVED",
+        details={"direction": direction},
+    )
+
     mode = client.position_mode()
     if mode.get("dualSidePosition") is not False:
         raise ExecutionError("Execution requires Binance ONE-WAY position mode.")
@@ -320,8 +524,39 @@ def execute_candidate(
     if client.open_algo_orders(symbol):
         return {"symbol": symbol, "status": "SKIPPED", "reason": "open conditional order appeared before submit"}
 
+    # Revalidate the original strategy on fresh exchange data at the
+    # final entry boundary. A previously valid scan signal may have expired.
+    try:
+        validated_flow = _validate_fresh_order_flow(
+            client, symbol=symbol, expected_direction=direction
+        )
+    except ExecutionError as exc:
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="SIGNAL_REVALIDATION_FAILED",
+            details={"reason": str(exc)},
+        )
+        raise
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="SIGNAL_REVALIDATION_PASSED",
+        details=validated_flow,
+    )
+
     order_side = "BUY" if direction == "LONG" else "SELL"
     client_order_id = f"flow-{uuid4().hex[:24]}"
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="MARKET_SUBMISSION_INTENT",
+        details={
+            "side": order_side,
+            "quantity": format(sizing["quantity"], "f"),
+            "client_order_id": client_order_id,
+            "leverage": str(leverage),
+            "target_margin_usdt": str(sizing["margin"]),
+        },
+        required=True,
+    )
     try:
         entry = client.place_market_order(
             symbol=symbol,
@@ -413,6 +648,17 @@ def execute_candidate(
             "was reconciled and the order must not be retried blindly."
         )
 
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="ENTRY_FILL_CONFIRMED",
+        details={
+            "order_id": entry.get("orderId"),
+            "order_status": order_status,
+            "executed_quantity": str(executed_quantity),
+            "average_fill_price": str(fill_price),
+        },
+    )
+
     sl_order: dict[str, Any] | None = None
     tp_order: dict[str, Any] | None = None
     try:
@@ -450,6 +696,11 @@ def execute_candidate(
             trigger_price=format(bracket["stop_loss"], "f"),
             client_algo_id=sl_client_id,
         )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="STOP_LOSS_CONFIRMED",
+            details={"algo_id": sl_order.get("algoId"), "trigger_price": str(bracket["stop_loss"])},
+        )
         _validate_trigger_against_mark(
             client, symbol=symbol, direction=direction,
             order_type="TAKE_PROFIT_MARKET", trigger_price=bracket["take_profit"],
@@ -461,6 +712,11 @@ def execute_candidate(
             trigger_price=format(bracket["take_profit"], "f"),
             client_algo_id=tp_client_id,
         )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="TAKE_PROFIT_CONFIRMED",
+            details={"algo_id": tp_order.get("algoId"), "trigger_price": str(bracket["take_profit"])},
+        )
 
         # Keep the runtime trailing manager's durable state aligned with the
         # exchange-confirmed initial STOP_MARKET before reporting success.
@@ -470,6 +726,11 @@ def execute_candidate(
             symbol=symbol, direction=direction, entry_price=fill_price,
             best_price=fill_price, stop_algo_id=int(sl_order["algoId"]),
             stop_price=bracket["stop_loss"],
+        )
+        _audit_event(
+            audit, correlation_id=correlation_id, symbol=symbol,
+            event_type="PROTECTIVE_STATE_PERSISTED",
+            details={"stop_algo_id": sl_order.get("algoId"), "take_profit_algo_id": tp_order.get("algoId")},
         )
     except Exception as exc:
         # Keep any accepted STOP_MARKET active until the exchange confirms that
@@ -520,9 +781,39 @@ def execute_candidate(
             f"{cleanup_detail}protection_failure={cause_detail}"
         ) from exc
 
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="BRACKET_SETUP_COMPLETED",
+        details={"stop_algo_id": sl_order.get("algoId"), "take_profit_algo_id": tp_order.get("algoId")},
+    )
+    margin_verification = _correct_post_fill_margin(
+        client,
+        symbol=symbol,
+        direction=direction,
+        quantity_step=step,
+        min_quantity=min_qty,
+        max_quantity=max_qty,
+        min_notional=min_notional,
+        target_margin=sizing["margin"],
+    )
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="POST_FILL_MARGIN_VERIFIED",
+        details={
+            "actual_margin_usdt": margin_verification["actual_margin_usdt"],
+            "position_quantity": margin_verification["position_quantity"],
+            "margin_reduced": margin_verification["margin_reduced"],
+        },
+    )
+    _audit_event(
+        audit, correlation_id=correlation_id, symbol=symbol,
+        event_type="EXECUTION_COMPLETED",
+        details={"status": order_status, "net_reward_risk": str(bracket["net_reward_risk"])},
+    )
     return {
         "symbol": symbol,
         "direction": direction,
+        "validated_flow_score": validated_flow["score"],
         "status": (
             "FILLED_AND_PROTECTED"
             if order_status == "FILLED"
@@ -535,6 +826,9 @@ def execute_candidate(
         "current_leverage": str(leverage),
         "target_leverage": TARGET_LEVERAGE,
         "margin_target_usdt": str(sizing["margin"]),
+        "actual_margin_usdt": margin_verification["actual_margin_usdt"],
+        "post_fill_position_quantity": margin_verification["position_quantity"],
+        "margin_reduced": margin_verification["margin_reduced"],
         "estimated_notional_usdt": str(sizing["estimated_notional"]),
         "stop_loss": str(bracket["stop_loss"]),
         "take_profit": str(bracket["take_profit"]),
@@ -542,6 +836,7 @@ def execute_candidate(
         "stop_algo_id": sl_order.get("algoId"),
         "take_profit_algo_id": tp_order.get("algoId"),
         "risk_reference_symbol": symbol,
+        "audit_correlation_id": correlation_id,
     }
 
 

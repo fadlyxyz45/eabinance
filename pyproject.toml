@@ -18,6 +18,7 @@ eabinance-preflight = "eabinance.cli:main"
 eabinance-scan = "eabinance.runner:main"
 eabinance-manage = "eabinance.manager_runner:main"
 eabinance-demo-test = "eabinance.demo_test:main"
+eabinance-memory-evaluate = "eabinance.memory_evaluation:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

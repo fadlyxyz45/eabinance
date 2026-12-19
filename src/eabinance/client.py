@@ -12,6 +12,8 @@ import hmac
 import re
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -68,17 +70,56 @@ class BinanceDemoReadOnlyClient:
         *,
         signed: bool = False,
     ) -> Any:
-        query = self._signed_params(params) if signed else dict(params or {})
+        # GET is idempotent, so transient transport/overload failures may be
+        # retried. Signed timestamps are regenerated for each attempt. POST and
+        # DELETE paths deliberately do not use this retry loop.
+        for attempt in range(3):
+            query = self._signed_params(params) if signed else dict(params or {})
+            try:
+                response = self._session.get(
+                    f"{self._settings.base_url}{path}",
+                    params=query or None,
+                    timeout=self._settings.timeout_seconds,
+                    allow_redirects=False,
+                )
+            except requests.RequestException:
+                if attempt == 2:
+                    raise BinanceAPIError(
+                        "Binance Demo GET failed at the transport layer after safe retries."
+                    ) from None
+                time.sleep(0.25 * (2 ** attempt))
+                continue
+
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                delay = self._retry_after_seconds(response)
+                if delay is None:
+                    delay = 0.25 * (2 ** attempt)
+                if delay <= 5:
+                    time.sleep(delay)
+                    continue
+            return self._decode_response(response)
+        raise BinanceAPIError("Binance Demo GET exhausted its safe retry budget.")
+
+    @staticmethod
+    def _retry_after_seconds(response: requests.Response) -> float | None:
+        """Parse Retry-After; decline a retry when the requested wait is too long."""
+        headers = getattr(response, "headers", {}) or {}
+        value = headers.get("Retry-After")
+        if value is None:
+            return None
         try:
-            response = self._session.get(
-                f"{self._settings.base_url}{path}",
-                params=query or None,
-                timeout=self._settings.timeout_seconds,
-                allow_redirects=False,
-            )
-        except requests.RequestException:
-            raise BinanceAPIError("Binance Demo GET failed at the transport layer.") from None
-        return self._decode_response(response)
+            delay = float(value)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(value))
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=UTC)
+                delay = (retry_at - datetime.now(UTC)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                return None
+        if delay < 0:
+            return 0.0
+        return delay
 
     def _delete_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         signed = self._signed_params(params)
