@@ -124,7 +124,8 @@ class AggregateTradeReconciler:
             return {"reconciled": False, "inserted": inserted, "pages": pages}
 
         self.store.mark_reconciled(
-            symbol, through_ms=through_ms, last_aggregate_id=bounds["last_id"]
+            symbol, through_ms=through_ms, last_aggregate_id=bounds["last_id"],
+            from_ms=start_ms,
         )
         return {"reconciled": True, "inserted": inserted, "pages": pages}
 
