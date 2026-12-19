@@ -156,6 +156,7 @@ class TransactionVolumeDelta:
             raise ValueError("source must be websocket or rest")
         trade = Trade.from_payload(payload)
         conflict = False
+        replaced_by_rest = False
         with self._connect() as db:
             existing = db.execute(
                 """SELECT trade_time_ms, price, quantity, buyer_is_maker
@@ -185,11 +186,22 @@ class TransactionVolumeDelta:
                     db.execute(
                         "UPDATE stream_state SET gap_detected=1 WHERE symbol=?", (symbol,)
                     )
-                    conflict = True
+                    if source == "rest":
+                        db.execute(
+                            """UPDATE agg_trade SET trade_time_ms=?, price=?, quantity=?,
+                               buyer_is_maker=? WHERE symbol=? AND aggregate_id=?""",
+                            (
+                                trade.trade_time_ms, str(trade.price), str(trade.quantity),
+                                int(trade.buyer_is_maker), symbol, trade.aggregate_id,
+                            ),
+                        )
+                        replaced_by_rest = True
+                    else:
+                        conflict = True
                 else:
                     return False
 
-            if not conflict:
+            if not conflict and not replaced_by_rest:
                 previous = db.execute(
                     "SELECT last_aggregate_id, last_event_time_ms FROM stream_state WHERE symbol=?",
                     (symbol,),
