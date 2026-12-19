@@ -272,3 +272,44 @@ def test_bounded_bootstrap_does_not_clear_gap_outside_coverage_window(tmp_path):
             ("BTCUSDT",),
         ).fetchone()
     assert gap == (10_000, 40_000)
+
+def test_websocket_trade_arriving_during_rest_reconciliation_blocks_stale_certification(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", trade(10, 100_000))
+    store.ingest("BTCUSDT", trade(12, 200_000))
+
+    class InterleavingClient(FakeAggTradeClient):
+        def agg_trades(self, symbol, *, from_id=None, start_time=None,
+                       end_time=None, limit):
+            rows = super().agg_trades(
+                symbol, from_id=from_id, start_time=start_time,
+                end_time=end_time, limit=limit,
+            )
+            if len(self.calls) == 2:
+                # Simulate a live event committed after the REST page was
+                # selected but before the reconciler validates its snapshot.
+                store.ingest(
+                    "BTCUSDT",
+                    {"a": 13, "p": "100", "q": "1", "T": 250_000, "m": False},
+                    source="websocket",
+                )
+            return rows
+
+    client = InterleavingClient([
+        trade(10, 100_000), trade(11, 150_000), trade(12, 200_000),
+    ])
+
+    with pytest.raises(ReconciliationError, match="advanced beyond REST-confirmed"):
+        AggregateTradeReconciler(client, store, page_limit=2).reconcile(
+            "BTCUSDT", through_ms=300_000
+        )
+
+    bounds = store.reconciliation_bounds("BTCUSDT")
+    assert bounds["last_id"] == 13
+    assert bounds["count"] == 4
+    assert bounds["reconciled_through_ms"] == 0
+    assert bounds["unresolved_gaps"] == 1
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=302_000)
+    assert bars
+    assert all(bar["status"] == "INVALID" for bar in bars)
+
