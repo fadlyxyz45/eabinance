@@ -84,8 +84,16 @@ class TransactionVolumeDelta:
                 last_event_time_ms INTEGER NOT NULL,
                 last_aggregate_id INTEGER NOT NULL,
                 gap_detected INTEGER NOT NULL DEFAULT 0,
-                reconciled_through_ms INTEGER NOT NULL DEFAULT 0
+                reconciled_through_ms INTEGER NOT NULL DEFAULT 0,
+                reconciled_from_ms INTEGER NOT NULL DEFAULT 0
             )""")
+            columns = {
+                row[1] for row in db.execute("PRAGMA table_info(stream_state)")
+            }
+            if "reconciled_from_ms" not in columns:
+                db.execute(
+                    "ALTER TABLE stream_state ADD COLUMN reconciled_from_ms INTEGER NOT NULL DEFAULT 0"
+                )
             db.execute("""CREATE TABLE IF NOT EXISTS unresolved_gap (
                 symbol TEXT NOT NULL,
                 first_missing_id INTEGER NOT NULL,
@@ -191,7 +199,10 @@ class TransactionVolumeDelta:
                 )
         return inserted
 
-    def mark_reconciled(self, symbol: str, *, through_ms: int, last_aggregate_id: int) -> None:
+    def mark_reconciled(
+        self, symbol: str, *, through_ms: int, last_aggregate_id: int,
+        from_ms: int | None = None,
+    ) -> None:
         """Clear a detected gap only when stored aggregate IDs prove continuity.
 
         The caller must first ingest every REST row in the recovery range. A
@@ -203,8 +214,15 @@ class TransactionVolumeDelta:
             isinstance(through_ms, bool) or not isinstance(through_ms, int) or through_ms <= 0
             or isinstance(last_aggregate_id, bool)
             or not isinstance(last_aggregate_id, int) or last_aggregate_id < 0
+            or (
+                from_ms is not None
+                and (
+                    isinstance(from_ms, bool) or not isinstance(from_ms, int)
+                    or from_ms <= 0 or from_ms > through_ms
+                )
+            )
         ):
-            raise ValueError("reconciliation cursor is invalid")
+            raise ValueError("reconciliation cursor or coverage start is invalid")
         with self._connect() as db:
             bounds = db.execute(
                 """SELECT MIN(aggregate_id), MAX(aggregate_id), COUNT(*), MAX(trade_time_ms)
@@ -219,14 +237,20 @@ class TransactionVolumeDelta:
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
+            coverage_start = from_ms if from_ms is not None else int(first_id)
             db.execute(
                 """INSERT INTO stream_state(symbol,last_event_time_ms,last_aggregate_id,
-                    gap_detected,reconciled_through_ms) VALUES(?,?,?,0,?)
+                    gap_detected,reconciled_through_ms,reconciled_from_ms)
+                VALUES(?,?,?,0,?,?)
                 ON CONFLICT(symbol) DO UPDATE SET
                     reconciled_through_ms=MAX(reconciled_through_ms,excluded.reconciled_through_ms),
+                    reconciled_from_ms=CASE
+                        WHEN reconciled_from_ms=0 THEN excluded.reconciled_from_ms
+                        ELSE MIN(reconciled_from_ms,excluded.reconciled_from_ms)
+                    END,
                     gap_detected=0,
                     last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id)""",
-                (symbol, through_ms, last_aggregate_id, through_ms),
+                (symbol, through_ms, last_aggregate_id, through_ms, coverage_start),
             )
 
     def reconciliation_bounds(self, symbol: str) -> dict[str, int] | None:
@@ -266,7 +290,7 @@ class TransactionVolumeDelta:
         width = BAR_MS[interval]
         with self._connect() as db:
             state = db.execute(
-                """SELECT last_event_time_ms, reconciled_through_ms
+                """SELECT last_event_time_ms, reconciled_through_ms, reconciled_from_ms
                    FROM stream_state WHERE symbol=?""", (symbol,)
             ).fetchone()
             gaps = db.execute(
@@ -279,7 +303,7 @@ class TransactionVolumeDelta:
             ).fetchall()
         if state is None:
             return []
-        _, reconciled = state
+        _, reconciled, reconciled_from = state
         buckets: dict[int, dict[str, Decimal]] = {}
         for timestamp, quantity_text, maker in rows:
             start = timestamp - (timestamp % width)
@@ -288,9 +312,14 @@ class TransactionVolumeDelta:
             bucket["sell" if maker else "buy"] += Decimal(quantity_text)
         result = []
         cumulative_delta = Decimal(0)
-        cvd_start_time_ms = min((row[0] for row in rows), default=None)
-        if cvd_start_time_ms is None:
+        first_trade_time_ms = min((row[0] for row in rows), default=None)
+        if first_trade_time_ms is None:
             return result
+        # A successful bounded REST bootstrap certifies that no aggregate
+        # trades were omitted from this window, including intervals before
+        # the first trade. Older databases without this field remain
+        # conservative and start coverage at their first stored trade.
+        cvd_start_time_ms = reconciled_from or first_trade_time_ms
 
         # A missing aggregate-trade bucket is a genuine zero-trade interval,
         # not a missing data interval: REST reconciliation has already proven
