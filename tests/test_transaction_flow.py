@@ -6,9 +6,9 @@ from eabinance.transaction_flow import analyze_transaction_bars
 def make_bars(interval="5m", *, direction="buy", count=12):
     width = 300_000 if interval == "5m" else 900_000
     result = []
-    cvd = Decimal("0")
+    cvd = Decimal(0)
     for index in range(count):
-        buy, sell = (Decimal("60"), Decimal("40")) if direction == "buy" else (
+        buy, sell = (Decimal(60), Decimal(40)) if direction == "buy" else (
             Decimal("40"), Decimal("60")
         )
         cvd += buy - sell
@@ -28,7 +28,7 @@ def test_transaction_flow_requires_delta_and_cvd_agreement():
     assert result is not None
     assert result["direction"] == "LONG"
     assert result["delta_ratio"] == Decimal("0.2")
-    assert result["cvd_change"] == Decimal("100")
+    assert result["cvd_change"] == Decimal(100)
 
 
 def test_transaction_flow_detects_short():
