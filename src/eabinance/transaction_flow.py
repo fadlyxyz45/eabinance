@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 from typing import Any
 
 
@@ -45,7 +46,7 @@ def analyze_transaction_bars(
     if any(isinstance(value, bool) or not isinstance(value, int) for value in starts):
         return None
     width = widths[interval]
-    if any(right - left != width for left, right in zip(starts, starts[1:])):
+    if any(right - left != width for left, right in pairwise(starts)):
         return None
     coverage_start = selected[0].get("cvd_start_time_ms")
     if (
