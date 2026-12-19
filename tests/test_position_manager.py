@@ -150,14 +150,16 @@ def test_restart_recovers_state_from_exchange_stop(tmp_path):
     assert store.get("BTCUSDT")["stop_algo_id"] == 10
 
 
-def test_missing_stop_triggers_reduce_only_emergency_close(tmp_path):
+def test_missing_stop_closes_position_and_cleans_up_orphan_take_profit(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     client = FakeManagerClient(mark="100")
-    client.orders = []
+    client.orders = [client.orders[1]]
     with pytest.raises(Exception, match="no confirmed STOP_MARKET"):
         PositionManager(store).monitor(client)
     assert client.closed[0]["side"] == "SELL"
     assert client.closed[0]["quantity"] == "0.5"
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 20}]
+    assert client.orders == []
 
 
 def test_short_trailing_stop_tightens_downward(tmp_path):
@@ -256,6 +258,8 @@ def test_genuinely_crossed_long_trailing_level_still_emergency_closes(tmp_path):
     assert client.placed == []
     assert client.closed[0]["side"] == "SELL"
     assert client.closed[0]["quantity"] == "0.5"
+    assert {item["algo_id"] for item in client.canceled} == {10, 20}
+    assert client.orders == []
 
 def test_missing_persisted_stop_adopts_confirmed_exchange_stop(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
@@ -310,7 +314,8 @@ def test_already_crossed_active_exchange_stop_triggers_emergency_close(tmp_path)
 
     assert client.closed[0]["side"] == "SELL"
     assert client.placed == []
-    assert client.canceled == []
+    assert {item["algo_id"] for item in client.canceled} == {10, 20}
+    assert client.orders == []
 
 
 def test_string_close_position_true_is_accepted_from_binance(tmp_path):

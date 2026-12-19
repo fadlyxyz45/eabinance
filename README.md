@@ -10,7 +10,7 @@ Python bot foundation for Binance USD-M Futures Demo.
 - Sets leverage to 3x for each flat symbol immediately before a new entry, confirms Binance accepted 3x, and sizes the order from 50 USDT target initial margin (about 150 USDT notional before quantity-step rounding).
 - Rounds quantity down to LOT_SIZE and validates quantity and minimum-notional filters.
 - When explicitly enabled, submits MARKET entries to the fixed Binance Demo endpoint.
-- After a confirmed fill, calculates SL/TP from the actual average fill, current taker commission, exchange tick size, and completed BTCUSDT M5/M15 volatility expressed as a percentage of BTC price and scaled to the selected contract.
+- After a confirmed fill, calculates SL/TP from the actual average fill, current taker commission, exchange tick size, and the selected contract's own completed M5/M15 candle ranges.
 - Places STOP_MARKET and TAKE_PROFIT_MARKET close-all orders through Binance's Algo Order endpoint.
 - If post-fill bracket preparation or placement fails, submits a reduce-only MARKET emergency close and verifies the exchange position is flat before canceling any accepted protective orders. If the close outcome is uncertain, it reconciles exchange position state without blindly retrying; accepted protection is retained while exposure remains.
 - Persists per-position entry, best favorable MARK_PRICE, and active stop Algo ID in SQLite (`.runtime/position_state.sqlite3`, configurable with `POSITION_STATE_DB`).
@@ -50,10 +50,16 @@ cd eabinance
 git switch main
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -e ".[dev]"
+# Termux / Android: install runtime and test dependencies without Ruff's native Rust build.
+python -m pip install -e .
+python -m pip install "pytest>=8,<9"
 cp .env.example .env
 pytest
-ruff check .
+
+# Ruff lint is run by GitHub Actions on its supported Linux runner.
+# On a supported desktop/Linux development environment, use:
+# python -m pip install -e ".[dev]"
+# ruff check .
 ~~~
 
 Add a dedicated Binance Demo API key and secret to .env locally. Do not paste credentials into chat or commit .env. Keep API-key withdrawal permission disabled.

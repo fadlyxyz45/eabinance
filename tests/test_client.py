@@ -257,6 +257,7 @@ def test_client_exposes_only_supported_methods():
         "open_algo_orders",
         "open_orders",
         "place_algo_order",
+        "query_algo_order",
         "place_market_order",
         "position_mode",
         "position_risk",
@@ -371,3 +372,50 @@ def test_set_leverage_is_signed_post_to_fixed_demo_endpoint():
 def test_set_leverage_rejects_invalid_parameters(symbol, leverage):
     with pytest.raises(ValueError):
         make_client().set_leverage(symbol=symbol, leverage=leverage)
+
+
+def test_query_algo_order_by_client_id_uses_signed_demo_get():
+    session = FakeSession(FakeResponse({
+        "algoId": 99, "clientAlgoId": "sl-test-123", "algoStatus": "NEW"
+    }))
+    client = make_client(session)
+
+    result = client.query_algo_order("BTCUSDT", client_algo_id="sl-test-123")
+
+    assert result["algoId"] == 99
+    url, params, _, allow_redirects = session.calls[0]
+    assert url == f"{DEMO_BASE_URL}/fapi/v1/algoOrder"
+    assert params["symbol"] == "BTCUSDT"
+    assert params["clientAlgoId"] == "sl-test-123"
+    assert params["signature"]
+    assert allow_redirects is False
+
+
+def test_query_algo_order_rejects_missing_or_multiple_identifiers():
+    client = make_client()
+    with pytest.raises(ValueError, match="exactly one"):
+        client.query_algo_order("BTCUSDT")
+    with pytest.raises(ValueError, match="exactly one"):
+        client.query_algo_order("BTCUSDT", algo_id=1, client_algo_id="sl-test")
+
+
+@pytest.mark.parametrize("client_algo_id", ["", "bad id", "x" * 37, "bad?value"])
+def test_algo_client_id_rejects_invalid_format(client_algo_id):
+    with pytest.raises(ValueError, match="client_algo_id"):
+        make_client().place_algo_order(
+            symbol="BTCUSDT", side="SELL", order_type="STOP_MARKET",
+            trigger_price="90000", client_algo_id=client_algo_id,
+        )
+
+
+def test_protective_algo_order_includes_client_algo_id():
+    session = FakeSession(FakeResponse({
+        "algoId": 99, "clientAlgoId": "sl-test-123", "algoStatus": "NEW"
+    }))
+    client = make_client(session)
+    client.place_algo_order(
+        symbol="BTCUSDT", side="SELL", order_type="STOP_MARKET",
+        trigger_price="90000", client_algo_id="sl-test-123",
+    )
+    _, data, _, _ = session.post_calls[0]
+    assert data["clientAlgoId"] == "sl-test-123"
