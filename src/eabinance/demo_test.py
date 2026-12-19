@@ -187,6 +187,8 @@ def run_demo_test(
                 f"{symbol} already has a position or open Algo Order; refusing targeted entry."
             )
         candidates = [{"symbol": symbol, "direction": direction}]
+        if transaction_delta is not None:
+            candidates[0]["signal_source"] = "RECONCILED_AGGTRADES"
         print(
             f"[2/4] Existing positions and protections verified. "
             f"Validating explicit {symbol} {direction} candidate...",
