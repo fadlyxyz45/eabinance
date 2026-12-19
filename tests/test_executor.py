@@ -359,8 +359,8 @@ def test_market_order_sizing_falls_back_when_market_lot_minimum_is_zero():
         ]
     })
     assert (step, minimum, maximum, tick, notional) == (
-        Decimal("1"), Decimal("1"), Decimal("10000000"),
-        Decimal("0.01"), Decimal("5"),
+        Decimal(1), Decimal(1), Decimal(10000000),
+        Decimal("0.01"), Decimal(5),
     )
 
 
