@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
@@ -144,7 +145,7 @@ def _submit_protective_order(
     except BinanceAPIError as submit_error:
         # A documented HTTP 4xx response is a definitive rejection; preserve its
         # diagnostic. Transport errors and server-side failures are ambiguous.
-        if re.search(r"HTTP 4\\d{2}", str(submit_error)):
+        if re.search(r"HTTP 4\d{2}", str(submit_error)):
             raise
         # Never repeat the POST: query the exact clientAlgoId instead.
         try:
