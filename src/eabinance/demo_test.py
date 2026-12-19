@@ -26,16 +26,38 @@ def _active_positions(positions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _algo_order_type(order: dict[str, Any]) -> str:
+    """Map Binance Algo Service order names to their conditional-order semantics.
+
+    The migrated USD-M Algo API reports STOP / TAKE_PROFIT in orderType for
+    conditional market orders, whereas the legacy order API used the *_MARKET
+    suffix. Keep both representations, but require closePosition=true below.
+    """
+    raw_type = order.get("orderType") or order.get("type") or ""
+    normalized = str(raw_type).strip().upper()
+    return {
+        "STOP": "STOP_MARKET",
+        "TAKE_PROFIT": "TAKE_PROFIT_MARKET",
+    }.get(normalized, normalized)
+
+
+def _algo_status(order: dict[str, Any]) -> str:
+    return str(order.get("algoStatus") or order.get("status") or "").strip().upper()
+
+
 def _validate_position_protection(
     positions: list[dict[str, Any]], algo_orders: list[dict[str, Any]],
 ) -> None:
     """Fail closed unless every open position has correctly sided close-all SL and TP."""
     active = _active_positions(positions)
-    by_symbol = {str(row.get("symbol")): row for row in active}
+    by_symbol = {
+        str(row.get("symbol", "")).strip().upper(): row
+        for row in active
+    }
     allowed_types = {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
 
     for order in algo_orders:
-        symbol = str(order.get("symbol", ""))
+        symbol = str(order.get("symbol", "")).strip().upper()
         position = by_symbol.get(symbol)
         if position is None:
             raise ExecutionError(
@@ -43,33 +65,36 @@ def _validate_position_protection(
             )
         amount = Decimal(str(position.get("positionAmt", "0")))
         closing_side = "SELL" if amount > 0 else "BUY"
-        order_type = str(order.get("orderType", order.get("type", ""))).upper()
+        algo_type = str(order.get("algoType") or "CONDITIONAL").strip().upper()
         if (
-            order_type not in allowed_types
-            or str(order.get("side", "")).upper() != closing_side
-            or order.get("algoStatus", "NEW") != "NEW"
+            algo_type != "CONDITIONAL"
+            or _algo_order_type(order) not in allowed_types
+            or str(order.get("side", "")).strip().upper() != closing_side
+            or _algo_status(order) != "NEW"
             or not api_bool(order.get("closePosition"))
         ):
             raise ExecutionError(
-                f"{symbol} has an unrecognized or incorrectly sided Algo Order; "
+                f"{symbol} has an unrecognized or incorrectly sided Algo Order "
+                f"(algoType={algo_type or 'missing'}, "
+                f"orderType={order.get('orderType') or order.get('type') or 'missing'}, "
+                f"status={_algo_status(order) or 'missing'}, "
+                f"closePosition={order.get('closePosition')!r}); "
                 "existing protection will not be modified."
             )
 
     for position in active:
-        symbol = str(position.get("symbol", ""))
+        symbol = str(position.get("symbol", "")).strip().upper()
         amount = Decimal(str(position.get("positionAmt", "0")))
         closing_side = "SELL" if amount > 0 else "BUY"
         matching = [
             order for order in algo_orders
-            if order.get("symbol") == symbol
-            and str(order.get("side", "")).upper() == closing_side
-            and order.get("algoStatus", "NEW") == "NEW"
+            if str(order.get("symbol", "")).strip().upper() == symbol
+            and str(order.get("side", "")).strip().upper() == closing_side
+            and _algo_status(order) == "NEW"
             and api_bool(order.get("closePosition"))
+            and str(order.get("algoType") or "CONDITIONAL").strip().upper() == "CONDITIONAL"
         ]
-        types = {
-            str(order.get("orderType", order.get("type", ""))).upper()
-            for order in matching
-        }
+        types = {_algo_order_type(order) for order in matching}
         missing = allowed_types - types
         if missing:
             raise ExecutionError(

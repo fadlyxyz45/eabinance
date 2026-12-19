@@ -377,3 +377,62 @@ def test_targeted_demo_test_rejects_existing_target_position_or_algo_before_exec
         assert "already has a position or open Algo Order" in str(exc)
     else:
         raise AssertionError("existing target exposure must block targeted entry")
+
+
+
+def test_demo_test_accepts_current_binance_algo_service_market_order_names():
+    from eabinance.demo_test import _validate_position_protection
+
+    positions = [{"symbol": "DEXEUSDT", "positionAmt": "-12.5"}]
+    algo_orders = [
+        {
+            "algoId": 501,
+            "algoType": "CONDITIONAL",
+            "orderType": "STOP",
+            "symbol": "DEXEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "closePosition": True,
+        },
+        {
+            "algoId": 502,
+            "algoType": "CONDITIONAL",
+            "orderType": "TAKE_PROFIT",
+            "symbol": "DEXEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "closePosition": True,
+        },
+    ]
+
+    _validate_position_protection(positions, algo_orders)
+
+
+def test_demo_test_rejects_algo_order_without_explicit_open_status():
+    from eabinance.demo_test import _validate_position_protection
+
+    positions = [{"symbol": "DEXEUSDT", "positionAmt": "12.5"}]
+    algo_orders = [
+        {
+            "algoType": "CONDITIONAL",
+            "orderType": "STOP",
+            "symbol": "DEXEUSDT",
+            "side": "SELL",
+            "closePosition": True,
+        },
+        {
+            "algoType": "CONDITIONAL",
+            "orderType": "TAKE_PROFIT",
+            "symbol": "DEXEUSDT",
+            "side": "SELL",
+            "algoStatus": "NEW",
+            "closePosition": True,
+        },
+    ]
+
+    try:
+        _validate_position_protection(positions, algo_orders)
+    except ExecutionError as exc:
+        assert "status=missing" in str(exc)
+    else:
+        raise AssertionError("Algo Order without explicit open status must fail closed")
