@@ -186,3 +186,15 @@ def test_protection_failure_preserves_safe_binance_api_diagnostic():
     assert "emergency close was submitted" in message
     assert len(client.closed) == 1
 
+def test_emergency_close_requires_exchange_confirmation_that_position_is_flat():
+    class CloseNotEffectiveClient(FakeClient):
+        def position_risk(self):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0.5"}]
+
+    client = CloseNotEffectiveClient(fail_tp=True)
+    with pytest.raises(ExecutionError, match="emergency close also failed") as exc:
+        execute_candidate(client, {"symbol": "BTCUSDT", "direction": "LONG"})
+
+    assert "exchange still reports positionAmt=0.5" in str(exc.value)
+    assert len(client.closed) == 1
+
