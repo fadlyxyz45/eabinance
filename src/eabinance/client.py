@@ -232,6 +232,10 @@ class BinanceDemoReadOnlyClient:
     def ticker_price(self, symbol: str) -> dict[str, Any]:
         return self._get("/fapi/v1/ticker/price", {"symbol": symbol})
 
+    def mark_price(self, symbol: str) -> dict[str, Any]:
+        """Read the MARK_PRICE used by conditional protective orders."""
+        return self._get("/fapi/v1/premiumIndex", {"symbol": symbol})
+
     def query_order(
         self, symbol: str, order_id: int | None = None, client_order_id: str | None = None
     ) -> dict[str, Any]:
