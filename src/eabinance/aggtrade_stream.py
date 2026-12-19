@@ -85,7 +85,7 @@ class AggregateTradeStream:
                     self.ingested += 1
                 else:
                     self.duplicates += 1
-        except (ValueError, TypeError, KeyError) as exc:
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
             with self._lock:
                 self.last_error = f"Rejected aggTrade event: {exc}"
 
@@ -95,15 +95,16 @@ class AggregateTradeStream:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            app = self._app_factory(
-                DEMO_MARKET_STREAM_URL,
-                on_open=self._on_open,
-                on_message=self._on_message,
-                on_error=self._on_error,
-            )
-            with self._lock:
-                self._app = app
+            app = None
             try:
+                app = self._app_factory(
+                    DEMO_MARKET_STREAM_URL,
+                    on_open=self._on_open,
+                    on_message=self._on_message,
+                    on_error=self._on_error,
+                )
+                with self._lock:
+                    self._app = app
                 app.run_forever(ping_interval=120, ping_timeout=30)
             except Exception as exc:  # transport libraries expose varied exceptions
                 self._on_error(app, exc)
