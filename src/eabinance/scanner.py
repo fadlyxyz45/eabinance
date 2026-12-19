@@ -18,6 +18,45 @@ MAX_M5_CANDLE_AGE_MS = 600_000
 MAX_M15_CANDLE_AGE_MS = 1_800_000
 
 
+def _transaction_bar_rejection_reason(
+    bars: list[dict[str, Any]], interval: str, *, lookback: int = 12
+) -> str | None:
+    """Explain why a transaction-bar window cannot be used for a signal."""
+    selected = bars[-lookback:]
+    if len(selected) < lookback:
+        return "insufficient_bars"
+    if any(bar.get("status") != "VALID" for bar in selected):
+        reasons = sorted({
+            str(bar.get("reason") or "invalid_status")
+            for bar in selected if bar.get("status") != "VALID"
+        })
+        return "invalid_bars:" + ",".join(reasons)
+    starts = [bar.get("open_time_ms") for bar in selected]
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in starts):
+        return "invalid_timestamps"
+    width = 300_000 if interval == "5m" else 900_000
+    if any(right - left != width for left, right in zip(starts, starts[1:])):
+        return "non_contiguous_bars"
+    coverage_start = selected[0].get("cvd_start_time_ms")
+    if (
+        isinstance(coverage_start, bool)
+        or not isinstance(coverage_start, int)
+        or coverage_start > starts[0]
+    ):
+        return "insufficient_cvd_coverage"
+    try:
+        buy = sum((Decimal(str(bar["taker_buy_base"])) for bar in selected), Decimal(0))
+        sell = sum((Decimal(str(bar["taker_sell_base"])) for bar in selected), Decimal(0))
+        cvd = [Decimal(str(bar["cvd_base"])) for bar in selected]
+        if not all(value.is_finite() for value in [buy, sell, *cvd]):
+            return "non_finite_values"
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return "invalid_numeric_values"
+    if buy < 0 or sell < 0 or buy + sell <= 0:
+        return "no_positive_volume"
+    return None
+
+
 def eligible_usdm_symbols(exchange_info: dict[str, Any]) -> list[str]:
     """Return all active USDT-margined perpetual contracts from exchangeInfo."""
     symbols = exchange_info.get("symbols")
@@ -72,6 +111,7 @@ def scan_market(
     market_memory_errors: list[str] = []
     stale_candle_symbols: list[str] = []
     transaction_data_rejected: list[str] = []
+    transaction_data_rejection_reasons: dict[str, int] = {}
     for symbol in symbols:
         if transaction_delta is not None:
             m5_bars = transaction_delta.aggregate(symbol, "5m", now_ms=server_time_ms)
@@ -81,6 +121,15 @@ def scan_market(
             if m5 is None or m15 is None:
                 rejected += 1
                 transaction_data_rejected.append(symbol)
+                for interval, bars, analysis in (
+                    ("5m", m5_bars, m5), ("15m", m15_bars, m15)
+                ):
+                    if analysis is None:
+                        reason = _transaction_bar_rejection_reason(bars, interval)
+                        key = f"{interval}:{reason or 'analysis_rejected'}"
+                        transaction_data_rejection_reasons[key] = (
+                            transaction_data_rejection_reasons.get(key, 0) + 1
+                        )
                 continue
             signal = combine_order_flow(m5, m15)
             if signal is None:
@@ -169,6 +218,7 @@ def scan_market(
         "invalid_candle_symbols": invalid_candle_symbols,
         "stale_candle_symbols": stale_candle_symbols,
         "transaction_data_rejected": transaction_data_rejected,
+        "transaction_data_rejection_reasons": transaction_data_rejection_reasons,
         "signal_source": "RECONCILED_AGGTRADES" if transaction_delta is not None else "KLINE_ESTIMATE_LEGACY",
         "market_memory_errors": market_memory_errors,
         "open_positions": count_open_positions(positions),
