@@ -33,18 +33,33 @@ def evaluate_memory(
     min_train_samples: int = 20,
     min_test_samples: int = 20,
 ) -> dict[str, Any]:
-    """Evaluate matured observations chronologically with a purged time split.
+    """Evaluate matured observations with a chronological, label-purged split.
 
-    The training set is purged of observations whose forward outcome resolved
-    after the first holdout observation time, preventing labels from crossing
-    the train/test boundary.
+    The split is made on observation time, not resolution time. All observations
+    sharing the split timestamp belong to the holdout. Training observations
+    whose forward label resolves after the holdout begins are purged entirely;
+    they are not reassigned to the holdout set.
     """
-    if not math.isfinite(holdout_fraction) or not 0.1 <= holdout_fraction <= 0.5:
+    if (
+        isinstance(holdout_fraction, bool)
+        or not isinstance(holdout_fraction, (int, float))
+        or not math.isfinite(holdout_fraction)
+        or not 0.1 <= holdout_fraction <= 0.5
+    ):
         raise ValueError("holdout_fraction must be between 0.1 and 0.5")
-    if not math.isfinite(round_trip_cost_bps) or round_trip_cost_bps < 0:
+    if (
+        isinstance(round_trip_cost_bps, bool)
+        or not isinstance(round_trip_cost_bps, (int, float))
+        or not math.isfinite(round_trip_cost_bps)
+        or round_trip_cost_bps < 0
+    ):
         raise ValueError("round_trip_cost_bps must be finite and non-negative")
-    if min_train_samples < 1 or min_test_samples < 1:
-        raise ValueError("minimum sample counts must be positive")
+    if (
+        isinstance(min_train_samples, bool) or not isinstance(min_train_samples, int)
+        or isinstance(min_test_samples, bool) or not isinstance(min_test_samples, int)
+        or min_train_samples < 1 or min_test_samples < 1
+    ):
+        raise ValueError("minimum sample counts must be positive integers")
 
     db_path = Path(path)
     if not db_path.is_file():
@@ -69,44 +84,61 @@ def evaluate_memory(
             "reason": "At least two resolved observations are required.",
             "resolved_observations": len(rows),
             "advisory_only": True,
+            "changes_trading_decisions": False,
         }
 
     split_index = max(1, min(len(rows) - 1, int(len(rows) * (1.0 - holdout_fraction))))
     holdout_start_ms = int(rows[split_index][2])
-    train = [
-        (float(row[4]), int(row[3]))
-        for row in rows[:split_index]
-        if int(row[3]) <= holdout_start_ms
-    ]
-    test = [(float(row[4]), int(row[3])) for row in rows[split_index:]]
-    train_metrics = _metrics(train, round_trip_cost_bps)
-    test_metrics = _metrics(test, round_trip_cost_bps)
+
+    train_rows: list[tuple[Any, ...]] = []
+    test_rows: list[tuple[Any, ...]] = []
+    purged_count = 0
+    for row in rows:
+        observed_at_ms = int(row[2])
+        resolved_at_ms = int(row[3])
+        if observed_at_ms >= holdout_start_ms:
+            test_rows.append(row)
+        elif resolved_at_ms <= holdout_start_ms:
+            train_rows.append(row)
+        else:
+            purged_count += 1
+
+    train = [(float(row[4]), int(row[3])) for row in train_rows]
+    test = [(float(row[4]), int(row[3])) for row in test_rows]
+    train_metrics = _metrics(train, float(round_trip_cost_bps))
+    test_metrics = _metrics(test, float(round_trip_cost_bps))
     enough_data = (
         train_metrics["samples"] >= min_train_samples
         and test_metrics["samples"] >= min_test_samples
     )
 
     groups: dict[str, dict[str, list[tuple[float, int]]]] = {}
-    for row in rows:
+    for row in train_rows:
         key = f"{row[0]}:{row[1]}"
         groups.setdefault(key, {"train": [], "test": []})
-        target = "train" if int(row[2]) < holdout_start_ms and int(row[3]) <= holdout_start_ms else "test"
-        groups[key][target].append((float(row[4]), int(row[3])))
+        groups[key]["train"].append((float(row[4]), int(row[3])))
+    for row in test_rows:
+        key = f"{row[0]}:{row[1]}"
+        groups.setdefault(key, {"train": [], "test": []})
+        groups[key]["test"].append((float(row[4]), int(row[3])))
 
     per_symbol_direction = {
         key: {
-            "train": _metrics(value["train"], round_trip_cost_bps),
-            "test": _metrics(value["test"], round_trip_cost_bps),
+            "train": _metrics(value["train"], float(round_trip_cost_bps)),
+            "out_of_sample": _metrics(value["test"], float(round_trip_cost_bps)),
         }
         for key, value in sorted(groups.items())
     }
     return {
         "status": "EVALUATED" if enough_data else "INSUFFICIENT_DATA",
         "split": "chronological_with_forward-label_purge",
-        "holdout_fraction_requested": holdout_fraction,
+        "holdout_fraction_requested": float(holdout_fraction),
         "holdout_start_ms": holdout_start_ms,
         "resolved_observations": len(rows),
-        "round_trip_cost_bps": round_trip_cost_bps,
+        "training_observations": len(train),
+        "out_of_sample_observations": len(test),
+        "purged_observations": purged_count,
+        "round_trip_cost_bps": float(round_trip_cost_bps),
         "train": train_metrics,
         "out_of_sample": test_metrics,
         "minimum_train_samples": min_train_samples,
