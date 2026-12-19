@@ -110,6 +110,36 @@ class TransactionVolumeDelta:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
+    def next_reconciliation_batch(
+        self, symbols: list[str], *, batch_size: int = 100
+    ) -> list[str]:
+        """Return the next persistent, non-overlapping reconciliation batch."""
+        normalized = sorted(set(symbols))
+        if not normalized:
+            return []
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
+        with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS reconciliation_batch_state (
+                singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),
+                next_offset INTEGER NOT NULL
+            )""")
+            db.execute(
+                "INSERT OR IGNORE INTO reconciliation_batch_state(singleton_id,next_offset) VALUES(1,0)"
+            )
+            row = db.execute(
+                "SELECT next_offset FROM reconciliation_batch_state WHERE singleton_id=1"
+            ).fetchone()
+            offset = int(row[0]) % len(normalized)
+            end = min(offset + batch_size, len(normalized))
+            batch = normalized[offset:end]
+            next_offset = 0 if end >= len(normalized) else end
+            db.execute(
+                "UPDATE reconciliation_batch_state SET next_offset=? WHERE singleton_id=1",
+                (next_offset,),
+            )
+        return batch
+
     def ingest(self, symbol: str, payload: dict[str, Any], *, source: str = "websocket") -> bool:
         """Insert one aggTrade; return False for an already-seen aggregate id."""
         if not symbol or not symbol.isalnum() or symbol != symbol.upper():
