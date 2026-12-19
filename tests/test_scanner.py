@@ -137,12 +137,15 @@ def test_scanner_uses_only_reconciled_transaction_bars_when_store_is_enabled():
             width = 300_000 if interval == "5m" else 900_000
             bars = []
             cvd = Decimal(0)
+            first_start = (11_900_000 // width) * width - 12 * width
             for index in range(12):
                 cvd += Decimal(20)
+                open_time = first_start + index * width
                 bars.append({
                     "status": "VALID",
-                    "open_time_ms": 1_000_000 + index * width,
-                    "cvd_start_time_ms": 1_000_000,
+                    "open_time_ms": open_time,
+                    "close_time_ms": open_time + width,
+                    "cvd_start_time_ms": first_start,
                     "taker_buy_base": "60",
                     "taker_sell_base": "40",
                     "cvd_base": str(cvd),
@@ -179,4 +182,55 @@ def test_scanner_rejects_transaction_bars_that_are_not_reconciled():
     assert result["transaction_data_rejection_reasons"] == {
         "5m:invalid_bars:invalid_status": 4,
         "15m:invalid_bars:invalid_status": 4,
+    }
+
+
+def test_scanner_rejects_stale_reconciled_transaction_bars():
+    class StaleTransactionStore:
+        def aggregate(self, symbol, interval, *, now_ms):
+            width = 300_000 if interval == "5m" else 900_000
+            max_age = 600_000 if interval == "5m" else 1_800_000
+            latest_close = now_ms - max_age - 1
+            first_start = latest_close - 12 * width
+            return [{
+                "status": "VALID",
+                "open_time_ms": first_start + index * width,
+                "close_time_ms": first_start + (index + 1) * width,
+                "cvd_start_time_ms": first_start,
+                "taker_buy_base": "60",
+                "taker_sell_base": "40",
+                "cvd_base": str((index + 1) * 20),
+            } for index in range(12)]
+
+    result = scan_market(FakeClient(), transaction_delta=StaleTransactionStore())
+
+    assert result["signals_found"] == 0
+    assert result["transaction_data_rejection_reasons"] == {
+        "5m:stale_bars": 4,
+        "15m:stale_bars": 4,
+    }
+
+
+def test_scanner_rejects_future_dated_reconciled_transaction_bars():
+    class FutureTransactionStore:
+        def aggregate(self, symbol, interval, *, now_ms):
+            width = 300_000 if interval == "5m" else 900_000
+            latest_close = now_ms + 1
+            first_start = latest_close - 12 * width
+            return [{
+                "status": "VALID",
+                "open_time_ms": first_start + index * width,
+                "close_time_ms": first_start + (index + 1) * width,
+                "cvd_start_time_ms": first_start,
+                "taker_buy_base": "60",
+                "taker_sell_base": "40",
+                "cvd_base": str((index + 1) * 20),
+            } for index in range(12)]
+
+    result = scan_market(FakeClient(), transaction_delta=FutureTransactionStore())
+
+    assert result["signals_found"] == 0
+    assert result["transaction_data_rejection_reasons"] == {
+        "5m:future_bars": 4,
+        "15m:future_bars": 4,
     }
