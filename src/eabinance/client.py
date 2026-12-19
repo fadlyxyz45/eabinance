@@ -114,7 +114,7 @@ class BinanceDemoReadOnlyClient:
                 retry_at = parsedate_to_datetime(str(value))
                 if retry_at.tzinfo is None:
                     retry_at = retry_at.replace(tzinfo=UTC)
-                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                delay = (retry_at - datetime.now(UTC)).total_seconds()
             except (TypeError, ValueError, OverflowError):
                 return None
         if delay < 0:
