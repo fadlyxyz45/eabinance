@@ -32,6 +32,26 @@ def test_reconciled_closed_bars_become_valid_and_cvd_is_cumulative(tmp_path):
     assert [bar["cvd_start_time_ms"] for bar in bars] == [100_000, 100_000]
 
 
+def test_aggregate_materializes_zero_trade_intervals_after_reconciliation(tmp_path):
+    store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
+    store.ingest("BTCUSDT", payload(1, 100_000, quantity="2"))
+    store.ingest("BTCUSDT", payload(2, 1_000_000, quantity="1", maker=True))
+    store.mark_reconciled("BTCUSDT", through_ms=1_200_000, last_aggregate_id=2)
+
+    bars = store.aggregate("BTCUSDT", "5m", now_ms=1_202_000)
+
+    assert [bar["open_time_ms"] for bar in bars] == [
+        0, 300_000, 600_000, 900_000
+    ]
+    assert all(bar["status"] == "VALID" for bar in bars)
+    assert bars[0]["taker_buy_base"] == "2"
+    assert bars[1]["taker_buy_base"] == "0"
+    assert bars[1]["taker_sell_base"] == "0"
+    assert bars[2]["delta_base"] == "0"
+    assert bars[3]["taker_sell_base"] == "1"
+    assert [bar["cvd_base"] for bar in bars] == ["2", "2", "2", "1"]
+
+
 def test_aggregate_id_gap_invalidates_until_rest_reconciliation(tmp_path):
     store = TransactionVolumeDelta(tmp_path / "delta.sqlite3")
     store.ingest("BTCUSDT", payload(20, 100_000))
@@ -54,9 +74,11 @@ def test_new_gap_does_not_invalidate_preceding_closed_bar(tmp_path):
 
     store.ingest("BTCUSDT", payload(4, 1_300_000))
     bars = store.aggregate("BTCUSDT", "5m", now_ms=1_502_000)
-    assert bars[0]["status"] == "VALID"
-    assert bars[1]["status"] == "INVALID"
-    assert bars[1]["reason"] == "gap_overlap"
+    by_open = {bar["open_time_ms"]: bar for bar in bars}
+    assert by_open[0]["status"] == "VALID"
+    assert by_open[300_000]["status"] == "VALID"
+    assert by_open[1_200_000]["status"] == "INVALID"
+    assert by_open[1_200_000]["reason"] == "gap_overlap"
 
 
 def test_reconciliation_refuses_to_clear_gap_without_all_ids(tmp_path):
