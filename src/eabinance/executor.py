@@ -100,7 +100,7 @@ def _validate_fresh_transaction_flow(
             raise ExecutionError(f"{symbol} Binance server time is invalid; refusing MARKET entry.")
         analyses = {}
         for interval in ("5m", "15m"):
-            bars = transaction_delta.aggregate(symbol, interval, now_ms=server_time_ms)
+            bars = transaction_delta.aggregate(symbol, interval, now_ms=server_time_ms, max_bars=12)
             reason = _transaction_bar_rejection_reason(bars, interval, now_ms=server_time_ms)
             if reason:
                 raise ExecutionError(
