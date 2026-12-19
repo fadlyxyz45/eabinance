@@ -65,15 +65,26 @@ class AggregateTradeReconciler:
         else:
             raise ReconciliationError("REST reconciliation exceeded its page safety limit")
 
+        # An empty REST response is not evidence that the previous cursor is
+        # current. Keep the previous certification unchanged and fail closed.
+        if pages == 1 and not rows:
+            return {"reconciled": False, "inserted": 0, "pages": pages}
+
         final_bounds = self.store.reconciliation_bounds(symbol)
         if final_bounds is None:
             raise ReconciliationError("stored aggregate-trade range disappeared")
         if final_bounds["count"] != final_bounds["last_id"] - final_bounds["first_id"] + 1:
             raise ReconciliationError("stored aggregate-trade IDs still contain a gap")
-        if final_bounds["last_id"] > latest_id and pages:
-            # A concurrent WebSocket event may have advanced the cursor; only
-            # certify if its ID remains contiguous with the REST-backed range.
-            latest_id = final_bounds["last_id"]
+        # Do not certify a WebSocket event that arrived after the REST page:
+        # it has not been independently confirmed by this reconciliation.
+        if final_bounds["last_id"] != latest_id:
+            raise ReconciliationError("stored cursor advanced beyond REST-confirmed aggregate IDs")
+        if final_bounds["last_trade_time_ms"] > through_ms:
+            raise ReconciliationError("REST returned a trade newer than the requested cutoff")
+        # A quiet/stale symbol must not advance its validity horizon merely
+        # because server time moved forward. Two minutes is the freshness bound.
+        if through_ms - final_bounds["last_trade_time_ms"] > 120_000:
+            return {"reconciled": False, "inserted": inserted, "pages": pages}
         self.store.mark_reconciled(
             symbol, through_ms=through_ms, last_aggregate_id=latest_id
         )
