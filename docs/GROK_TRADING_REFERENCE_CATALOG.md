@@ -65,6 +65,7 @@ These exclusions preserve the project's current rules: Order Flow M5/M15 only; a
 ## Verification status and remaining work
 
 - The current PR baseline recorded 189 passing tests and Ruff lint passing on commit `8918c52289798dec736280565ec8f3325644143a`.
-- The current PR is still open and unmerged. This catalog update is documentation-only; it does not claim a new code feature or a new test result.
-- The next meaningful engineering gap is a strictly offline, out-of-sample evaluation harness for Market Behavior Memory. It must first report sample size, expectancy, fees/slippage assumptions, and time-split stability without changing live/demo entry decisions. Only after sufficient independent evidence should a separate proposal consider whether memory may become a filter.
+- The current PR is still open and unmerged. The catalog and offline memory evaluator are committed to the existing PR branch.
+- Added `eabinance-memory-evaluate`, a read-only evaluator using a chronological holdout and purging training observations whose forward labels cross the holdout boundary. It reports gross/net outcome statistics with an explicitly supplied round-trip cost assumption and per-symbol/direction breakdown.
+- The evaluator is research-only: it does not alter scanning, signals, sizing, or execution. Its warning states that observations can overlap and are not independent trades. A future proposal to use memory as an entry filter requires sufficient independent out-of-sample evidence and separate review.
 - No Binance Demo/Live order, position mutation, or protective-order cancellation is part of this work.
