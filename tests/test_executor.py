@@ -531,6 +531,13 @@ def test_post_fill_margin_reduction_refuses_to_violate_minimum_remaining_quantit
 
 def test_execute_candidates_backfills_when_top_ranked_symbol_is_already_open():
     class MultiSymbolClient(FakeClient):
+        def klines(self, symbol, interval, limit):
+            if symbol == "ETHUSDT":
+                return candle_rows(
+                    interval, open_price="101", close_price="100", taker_buy="40"
+                )
+            return super().klines(symbol, interval, limit)
+
         def position_risk(self):
             return [{
                 "symbol": "ETHUSDT", "leverage": "3",
