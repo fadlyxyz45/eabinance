@@ -12,7 +12,7 @@ Python bot foundation for Binance USD-M Futures Demo.
 - When explicitly enabled, submits MARKET entries to the fixed Binance Demo endpoint.
 - After a confirmed fill, calculates SL/TP from the actual average fill, current taker commission, exchange tick size, and completed BTCUSDT M5/M15 volatility expressed as a percentage of BTC price and scaled to the selected contract.
 - Places STOP_MARKET and TAKE_PROFIT_MARKET close-all orders through Binance's Algo Order endpoint.
-- If post-fill bracket preparation or placement fails, cancels any successfully placed stop and submits a reduce-only MARKET emergency close. A failed emergency close is surfaced as an urgent error; it is not hidden.
+- If post-fill bracket preparation or placement fails, submits a reduce-only MARKET emergency close and verifies the exchange position is flat before canceling any accepted protective orders. If the close outcome is uncertain, it reconciles exchange position state without blindly retrying; accepted protection is retained while exposure remains.
 - Persists per-position entry, best favorable MARK_PRICE, and active stop Algo ID in SQLite (`.runtime/position_state.sqlite3`, configurable with `POSITION_STATE_DB`).
 - Monitors open positions every 30 seconds, independently of the five-minute market scan; tightens STOP_MARKET at 75% of the maximum favorable move and rounds to the exchange tick size.
 - Replaces a stop by placing and confirming the new close-all STOP_MARKET first, persisting its Algo ID, and only then canceling the old stop. A failed replacement leaves the previous stop active; a failed cancellation leaves both stops active.
