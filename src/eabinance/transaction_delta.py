@@ -314,6 +314,8 @@ class TransactionVolumeDelta:
                     gap_detected,reconciled_through_ms,reconciled_from_ms)
                 VALUES(?,?,?,0,?,?)
                 ON CONFLICT(symbol) DO UPDATE SET
+                    last_event_time_ms=MAX(last_event_time_ms,excluded.last_event_time_ms),
+                    last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id),
                     reconciled_through_ms=MAX(reconciled_through_ms,excluded.reconciled_through_ms),
                     reconciled_from_ms=CASE
                         WHEN reconciled_from_ms=0 THEN excluded.reconciled_from_ms
@@ -321,7 +323,7 @@ class TransactionVolumeDelta:
                     END,
                     gap_detected=0,
                     last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id)""",
-                (symbol, through_ms, last_aggregate_id, through_ms, coverage_start),
+                (symbol, max_trade_time, last_aggregate_id, through_ms, coverage_start),
             )
 
     def mark_reconciled_window(
@@ -396,6 +398,8 @@ class TransactionVolumeDelta:
                        reconciled_through_ms,reconciled_from_ms
                    ) VALUES(?,?,?, ?,?,?)
                    ON CONFLICT(symbol) DO UPDATE SET
+                       last_event_time_ms=MAX(last_event_time_ms,excluded.last_event_time_ms),
+                       last_aggregate_id=MAX(last_aggregate_id,excluded.last_aggregate_id),
                        reconciled_through_ms=MAX(reconciled_through_ms,excluded.reconciled_through_ms),
                        reconciled_from_ms=CASE
                            WHEN reconciled_from_ms=0 THEN excluded.reconciled_from_ms
@@ -404,7 +408,7 @@ class TransactionVolumeDelta:
                        gap_detected=?
                 """,
                 (
-                    symbol, through_ms, last_aggregate_id, int(bool(remaining_gaps)),
+                    symbol, max_time, last_aggregate_id, int(bool(remaining_gaps)),
                     through_ms, from_ms, int(bool(remaining_gaps)),
                 ),
             )
