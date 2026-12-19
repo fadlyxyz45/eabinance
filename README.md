@@ -28,11 +28,11 @@ DEMO_ORDER_EXECUTION_ENABLED=true
 
 This is an explicit opt-in. The API endpoint is hard-coded to https://demo-fapi.binance.com; there is no production URL setting. Never use production credentials. A Demo MARKET order can still create a simulated position, so review the code and verify account mode before enabling this setting.
 
-Each entry is rechecked against the live account position count immediately before submission. The executor rejects HEDGE mode, duplicate positions, and existing regular/conditional orders for the same symbol. It does not change leverage. If the order submission times out or its outcome is ambiguous, it reconciles by client order ID and never blindly retries the MARKET order.
+Each entry is rechecked against the live account position count immediately before submission. The executor rejects HEDGE mode, duplicate positions, and existing regular/conditional orders for the same symbol. It sets the selected symbol to fixed 3x leverage before sizing and submitting the new MARKET entry. If Binance does not confirm 3x, the entry is blocked. If order submission times out or its outcome is ambiguous, the executor reconciles by client order ID and never blindly retries the MARKET order.
 
 ## Position sizing
 
-Each new position targets 50 USDT initial margin at a mandatory 3x leverage. Before each entry, the executor sets the selected flat symbol to 3x and verifies Binance's response; if 3x is not confirmed, it blocks the MARKET order. Target notional is 150 USDT before quantity-step rounding. Quantity is rounded down to the symbol's LOT_SIZE step and checked against minimum/maximum quantity and minimum notional. Actual margin used can be slightly below 50 USDT after rounding. Three simultaneous positions therefore target at most 150 USDT total initial margin.
+Leverage is fixed at 3x for every new position. The executor sets 3x on the selected symbol before entry and stops if Binance does not confirm it. Position sizing targets 50 USDT margin (about 150 USDT notional) per position, subject to exchange quantity-step and minimum-notional rules. At three positions, target total margin is 150 USDT.
 
 ## SL/TP and trailing stop
 
@@ -93,7 +93,7 @@ The scanner uses Binance Kline taker-buy base volume to estimate delta, with a p
 - The client is pinned to the Binance Demo host; production URLs cannot be configured.
 - Redirects are blocked so API-key headers are not forwarded to another host.
 - Signed request parameters, credentials, and response bodies are not printed in errors.
-- No withdrawal or transfer methods are implemented. The only leverage change is the explicit per-symbol 3x setting immediately before an eligible new entry.
+- No withdrawal or transfer methods are implemented. Leverage is set to 3x per symbol immediately before each eligible new entry.
 - A market order is never blindly retried after an ambiguous network result.
 - Treat incomplete scans, API errors, or an emergency-close failure as requiring immediate review.
 - This code does not guarantee profitability or eliminate slippage, funding, liquidity, or exchange outage risks.
