@@ -21,7 +21,7 @@ from eabinance.scanner import scan_market
 def run_demo_test(client: Any, max_orders: int = MAX_OPEN_POSITIONS) -> dict[str, Any]:
     """Open at most max_orders positions on a clean Demo account."""
     if isinstance(max_orders, bool) or not isinstance(max_orders, int):
-        raise ValueError("max_orders must be an integer.")
+        raise TypeError("max_orders must be an integer.")
     if not 1 <= max_orders <= MAX_OPEN_POSITIONS:
         raise ValueError(f"max_orders must be between 1 and {MAX_OPEN_POSITIONS}.")
     print("[1/4] Checking Demo account mode and trading permission...", flush=True)
