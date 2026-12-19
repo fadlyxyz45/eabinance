@@ -290,3 +290,90 @@ def test_demo_test_rejects_invalid_order_limit():
                 assert isinstance(exc, ValueError)
         else:
             raise AssertionError(f"invalid max_orders value accepted: {invalid!r}")
+
+
+def test_targeted_demo_test_executes_only_requested_candidate_and_preserves_existing_position(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient(
+        positions=[{
+            "symbol": "WALUSDT", "positionAmt": "7109", "positionSide": "BOTH",
+        }],
+        algos=[
+            {
+                "symbol": "WALUSDT", "algoId": 100, "orderType": "STOP_MARKET",
+                "side": "SELL", "algoStatus": "NEW", "closePosition": True,
+            },
+            {
+                "symbol": "WALUSDT", "algoId": 101, "orderType": "TAKE_PROFIT_MARKET",
+                "side": "SELL", "algoStatus": "NEW", "closePosition": True,
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        demo_test, "scan_market",
+        lambda _client: (_ for _ in ()).throw(AssertionError("targeted mode must not scan")),
+    )
+    selected = []
+
+    def execute(_client, candidates):
+        selected.extend(candidates)
+        client.positions.append({
+            "symbol": "BTCUSDT", "positionAmt": "-0.01", "positionSide": "BOTH",
+        })
+        client.algos.extend([
+            {
+                "symbol": "BTCUSDT", "algoId": 200, "orderType": "STOP_MARKET",
+                "side": "BUY", "algoStatus": "NEW", "closePosition": True,
+            },
+            {
+                "symbol": "BTCUSDT", "algoId": 201, "orderType": "TAKE_PROFIT_MARKET",
+                "side": "BUY", "algoStatus": "NEW", "closePosition": True,
+            },
+        ])
+        return [{"symbol": "BTCUSDT", "status": "FILLED_AND_PROTECTED"}]
+
+    class ScopedPositionManager:
+        def monitor(self, _client, *, symbols=None):
+            assert symbols == {"BTCUSDT"}
+            return [{"status": "STOP_UNCHANGED"}]
+
+    monkeypatch.setattr(demo_test, "execute_candidates", execute)
+    monkeypatch.setattr(demo_test, "PositionManager", ScopedPositionManager)
+
+    result = run_demo_test(client, max_orders=1, symbol="BTCUSDT", direction="SHORT")
+
+    assert selected == [{"symbol": "BTCUSDT", "direction": "SHORT"}]
+    assert result["requested_candidate"] == {"symbol": "BTCUSDT", "direction": "SHORT"}
+    assert result["symbols_scanned"] is None
+    assert result["status"] == "DEMO_POSITIONS_FILLED_AND_PROTECTED"
+    assert client.positions[0]["positionAmt"] == "7109"
+    assert [order["algoId"] for order in client.algos if order["symbol"] == "WALUSDT"] == [100, 101]
+
+
+def test_targeted_demo_test_requires_symbol_and_direction_together():
+    client = FakeDemoTestClient()
+    try:
+        run_demo_test(client, symbol="BTCUSDT")
+    except ValueError as exc:
+        assert "supplied together" in str(exc)
+    else:
+        raise AssertionError("partial targeted candidate must be rejected")
+
+
+def test_targeted_demo_test_rejects_existing_target_position_or_algo_before_execution(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient(
+        positions=[{"symbol": "BTCUSDT", "positionAmt": "-0.01"}],
+    )
+    monkeypatch.setattr(
+        demo_test, "execute_candidates",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("must not execute")),
+    )
+    try:
+        run_demo_test(client, symbol="BTCUSDT", direction="SHORT")
+    except ExecutionError as exc:
+        assert "already has a position or open Algo Order" in str(exc)
+    else:
+        raise AssertionError("existing target exposure must block targeted entry")
