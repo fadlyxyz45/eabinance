@@ -269,9 +269,17 @@ def execute_candidate(
                 f"protective-order cleanup errors={cleanup_errors}. "
                 "Position may remain unprotected; immediate manual intervention required."
             ) from close_exc
+        # Preserve sanitized Binance API diagnostics so a Demo rejection can be
+        # fixed from evidence. BinanceAPIError exposes only HTTP status, code and
+        # the documented message; never include request parameters or response body.
+        if isinstance(exc, BinanceAPIError):
+            cause_detail = str(exc)
+        else:
+            cause_detail = f"cause_type={type(exc).__name__}"
         raise ExecutionError(
             f"{symbol} post-fill protection failed; emergency close was submitted. "
-            f"protective-order cleanup errors={cleanup_errors}."
+            f"protective-order cleanup errors={cleanup_errors}; "
+            f"protection_failure={cause_detail}"
         ) from exc
 
     return {
