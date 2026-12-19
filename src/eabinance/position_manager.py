@@ -264,7 +264,21 @@ class PositionManager:
                 "manual exchange reconciliation is required."
             ) from exc
 
-    def monitor(self, client: Any) -> list[dict[str, Any]]:
+    def monitor(
+        self, client: Any, *, symbols: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Manage all positions, or only the explicitly selected symbols.
+
+        A symbol scope also limits orphan-state cleanup, preventing a one-shot
+        entry test from touching positions that existed before that test.
+        """
+        if symbols is not None and (
+            not isinstance(symbols, set)
+            or any(not isinstance(symbol, str) or not symbol for symbol in symbols)
+        ):
+            raise TypeError("symbols must be a set of non-empty symbol strings or None.")
+        if symbols == set():
+            return []
         mode = client.position_mode()
         if mode.get("dualSidePosition") is not False:
             raise ExecutionError("Trailing manager requires Binance ONE-WAY position mode.")
@@ -275,9 +289,16 @@ class PositionManager:
             if amount != 0:
                 if row.get("positionSide", "BOTH") != "BOTH":
                     raise ExecutionError("Trailing manager only supports ONE-WAY position rows.")
-                open_positions[str(row["symbol"])] = row
+                symbol = str(row["symbol"])
+                if symbols is None or symbol in symbols:
+                    open_positions[symbol] = row
 
         stored_states = self.store.all()
+        if symbols is not None:
+            stored_states = {
+                symbol: state for symbol, state in stored_states.items()
+                if symbol in symbols
+            }
         if not open_positions and not stored_states:
             return []
         results: list[dict[str, Any]] = []

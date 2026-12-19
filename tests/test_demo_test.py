@@ -33,14 +33,14 @@ class FakeDemoTestClient:
         return self.positions
 
 
-def test_demo_test_requires_clean_account():
+def test_demo_test_rejects_existing_position_without_protective_bracket():
     client = FakeDemoTestClient(positions=[{"symbol": "BTCUSDT", "positionAmt": "0.1"}])
     try:
         run_demo_test(client)
     except ExecutionError as exc:
-        assert "zero existing open positions" in str(exc)
+        assert "lacks protective Algo Orders" in str(exc)
     else:
-        raise AssertionError("existing position must block capacity test")
+        raise AssertionError("unprotected existing position must block capacity test")
 
 
 def test_demo_test_requires_empty_conditional_orders():
@@ -49,7 +49,7 @@ def test_demo_test_requires_empty_conditional_orders():
         run_demo_test(client)
     except ExecutionError as exc:
         assert "zero existing open positions" not in str(exc)
-        assert "zero existing Algo Orders" in str(exc)
+        assert "Unassociated Algo Order" in str(exc)
     else:
         raise AssertionError("existing Algo Order must block capacity test")
 
@@ -78,20 +78,22 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
             "AAAUSDT", "BBBUSDT", "CCCUSDT"
         ]
         for index, item in enumerate(selected, start=1):
+            amount = str(index) if item["direction"] == "LONG" else f"-{index}"
+            closing_side = "SELL" if amount.startswith("-") is False else "BUY"
             client.positions.append({
                 "symbol": item["symbol"],
-                "positionAmt": str(index),
+                "positionAmt": amount,
             })
             client.algos.extend([
                 {
                     "symbol": item["symbol"], "algoId": index * 10,
-                    "orderType": "STOP_MARKET", "algoStatus": "NEW",
-                    "closePosition": "true",
+                    "orderType": "STOP_MARKET", "side": closing_side,
+                    "algoStatus": "NEW", "closePosition": "true",
                 },
                 {
                     "symbol": item["symbol"], "algoId": index * 10 + 1,
-                    "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "NEW",
-                    "closePosition": "true",
+                    "orderType": "TAKE_PROFIT_MARKET", "side": closing_side,
+                    "algoStatus": "NEW", "closePosition": "true",
                 },
             ])
         return [
@@ -103,7 +105,8 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
         def __init__(self):
             pass
 
-        def monitor(self, _client):
+        def monitor(self, _client, *, symbols=None):
+            assert symbols == {"AAAUSDT", "BBBUSDT", "CCCUSDT"}
             return [{"status": "STOP_UNCHANGED"}]
 
     monkeypatch.setattr(demo_test, "execute_candidates", execute)
@@ -116,6 +119,112 @@ def test_demo_test_executes_at_most_three_candidates_and_verifies_all_positions(
     assert result["remaining_position_slots"] == 0
     assert len(result["execution_results"]) == 3
     assert len(result["verified_open_positions"]) == 3
+
+
+def test_demo_test_allows_two_new_positions_while_preserving_existing_protected_position(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient(
+        positions=[{
+            "symbol": "WALUSDT", "positionAmt": "7109",
+            "positionSide": "BOTH",
+        }],
+        algos=[
+            {
+                "symbol": "WALUSDT", "algoId": 100, "orderType": "STOP_MARKET",
+                "side": "SELL", "algoStatus": "NEW", "closePosition": True,
+            },
+            {
+                "symbol": "WALUSDT", "algoId": 101, "orderType": "TAKE_PROFIT_MARKET",
+                "side": "SELL", "algoStatus": "NEW", "closePosition": True,
+            },
+        ],
+    )
+    candidates = [
+        {"symbol": "WALUSDT", "direction": "LONG"},
+        {"symbol": "AAAUSDT", "direction": "SHORT"},
+        {"symbol": "BBBUSDT", "direction": "LONG"},
+        {"symbol": "CCCUSDT", "direction": "SHORT"},
+    ]
+    monkeypatch.setattr(
+        demo_test, "scan_market",
+        lambda _client: {"symbols_scanned": 744, "selected_candidates": candidates},
+    )
+    manager_calls = []
+
+    def execute(_client, selected):
+        assert [item["symbol"] for item in selected] == ["AAAUSDT", "BBBUSDT"]
+        for index, item in enumerate(selected, start=1):
+            amount = "-1" if index == 1 else "2"
+            closing_side = "BUY" if amount.startswith("-") else "SELL"
+            client.positions.append({
+                "symbol": item["symbol"], "positionAmt": amount,
+                "positionSide": "BOTH",
+            })
+            client.algos.extend([
+                {
+                    "symbol": item["symbol"], "algoId": index * 10,
+                    "orderType": "STOP_MARKET", "side": closing_side,
+                    "algoStatus": "NEW", "closePosition": True,
+                },
+                {
+                    "symbol": item["symbol"], "algoId": index * 10 + 1,
+                    "orderType": "TAKE_PROFIT_MARKET", "side": closing_side,
+                    "algoStatus": "NEW", "closePosition": True,
+                },
+            ])
+        return [
+            {"symbol": item["symbol"], "status": "FILLED_AND_PROTECTED"}
+            for item in selected
+        ]
+
+    class ScopedPositionManager:
+        def __init__(self):
+            pass
+
+        def monitor(self, _client, *, symbols=None):
+            manager_calls.append(symbols)
+            return [{"status": "STOP_UNCHANGED"}]
+
+    monkeypatch.setattr(demo_test, "execute_candidates", execute)
+    monkeypatch.setattr(demo_test, "PositionManager", ScopedPositionManager)
+
+    result = run_demo_test(client, max_orders=2)
+
+    assert result["status"] == "DEMO_POSITIONS_FILLED_AND_PROTECTED"
+    assert result["open_position_count"] == 3
+    assert result["remaining_position_slots"] == 0
+    assert manager_calls == [{"AAAUSDT", "BBBUSDT"}]
+    assert [order["algoId"] for order in client.algos if order["symbol"] == "WALUSDT"] == [100, 101]
+    assert client.positions[0]["positionAmt"] == "7109"
+
+
+def test_demo_test_rejects_mis_sided_existing_protection_before_scan(monkeypatch):
+    from eabinance import demo_test
+
+    client = FakeDemoTestClient(
+        positions=[{"symbol": "WALUSDT", "positionAmt": "7109"}],
+        algos=[
+            {
+                "symbol": "WALUSDT", "algoId": 100, "orderType": "STOP_MARKET",
+                "side": "BUY", "algoStatus": "NEW", "closePosition": True,
+            },
+            {
+                "symbol": "WALUSDT", "algoId": 101, "orderType": "TAKE_PROFIT_MARKET",
+                "side": "SELL", "algoStatus": "NEW", "closePosition": True,
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        demo_test, "scan_market",
+        lambda _client: (_ for _ in ()).throw(AssertionError("scan must not run")),
+    )
+    try:
+        run_demo_test(client, max_orders=2)
+    except ExecutionError as exc:
+        assert "unrecognized or incorrectly sided Algo Order" in str(exc)
+    else:
+        raise AssertionError("incorrectly sided protection must block execution")
 
 
 def test_demo_test_does_not_run_manager_or_exceed_cap_when_no_candidates(monkeypatch):
