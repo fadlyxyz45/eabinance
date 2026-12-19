@@ -349,6 +349,31 @@ def test_market_order_sizing_prefers_market_lot_size_filter():
         Decimal("0.01"), Decimal(5),
     )
 
+def test_market_order_sizing_falls_back_when_market_lot_minimum_is_zero():
+    step, minimum, maximum, tick, notional = _filters({
+        "filters": [
+            {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1", "maxQty": "10000000"},
+            {"filterType": "MARKET_LOT_SIZE", "stepSize": "1", "minQty": "0", "maxQty": "10000000"},
+            {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+            {"filterType": "MIN_NOTIONAL", "notional": "5"},
+        ]
+    })
+    assert (step, minimum, maximum, tick, notional) == (
+        Decimal("1"), Decimal("1"), Decimal("10000000"),
+        Decimal("0.01"), Decimal("5"),
+    )
+
+
+def test_market_order_sizing_rejects_when_both_lot_filters_are_invalid():
+    with pytest.raises(ExecutionError, match="no valid positive"):
+        _filters({
+            "filters": [
+                {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "0", "maxQty": "10000000"},
+                {"filterType": "MARKET_LOT_SIZE", "stepSize": "1", "minQty": "0", "maxQty": "10000000"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+            ]
+        })
+
 
 
 @pytest.mark.parametrize("balance", ["0", "49.99", None, "NaN", "-1"])
