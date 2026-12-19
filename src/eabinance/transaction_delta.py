@@ -289,6 +289,20 @@ class TransactionVolumeDelta:
                 raise ValueError("reconciliation does not cover the stored aggregate-ID range")
             if row_count != last_aggregate_id - first_id + 1:
                 raise ValueError("reconciliation contains missing aggregate trade IDs")
+            timestamp_regression = db.execute(
+                """SELECT current.aggregate_id
+                   FROM agg_trade AS current
+                   JOIN agg_trade AS previous
+                     ON previous.symbol=current.symbol
+                    AND previous.aggregate_id=current.aggregate_id-1
+                   WHERE current.symbol=? AND current.aggregate_id>?
+                     AND current.aggregate_id<=?
+                     AND current.trade_time_ms<previous.trade_time_ms
+                   LIMIT 1""",
+                (symbol, first_id, last_aggregate_id),
+            ).fetchone()
+            if timestamp_regression is not None:
+                raise ValueError("reconciliation contains regressing aggregate-trade timestamps")
             if max_trade_time > through_ms:
                 raise ValueError("reconciliation timestamp precedes stored trades")
             db.execute("DELETE FROM unresolved_gap WHERE symbol=?", (symbol,))
@@ -341,6 +355,20 @@ class TransactionVolumeDelta:
                 or min_time is None or min_time < from_ms or max_time > through_ms
             ):
                 raise ValueError("bounded reconciliation does not prove a contiguous stored ID range")
+            timestamp_regression = db.execute(
+                """SELECT current.aggregate_id
+                   FROM agg_trade AS current
+                   JOIN agg_trade AS previous
+                     ON previous.symbol=current.symbol
+                    AND previous.aggregate_id=current.aggregate_id-1
+                   WHERE current.symbol=? AND current.aggregate_id>?
+                     AND current.aggregate_id<=?
+                     AND current.trade_time_ms<previous.trade_time_ms
+                   LIMIT 1""",
+                (symbol, first_aggregate_id, last_aggregate_id),
+            ).fetchone()
+            if timestamp_regression is not None:
+                raise ValueError("bounded reconciliation contains regressing aggregate-trade timestamps")
             # A bounded REST snapshot can narrow a legacy gap to the
             # period before the certified window, but cannot erase it: its
             # original missing-ID range has no trustworthy time boundaries.
