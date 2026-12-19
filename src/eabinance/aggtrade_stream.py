@@ -7,6 +7,7 @@ TransactionVolumeDelta bars can become eligible for strategy use.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -57,6 +58,7 @@ class AggregateTradeStream:
         self.last_error: str | None = None
         self.ingested = 0
         self.duplicates = 0
+        self.ingest_failures = 0
 
     def _on_open(self, app: Any) -> None:
         for batch_number, offset in enumerate(
@@ -85,6 +87,13 @@ class AggregateTradeStream:
                     self.ingested += 1
                 else:
                     self.duplicates += 1
+        except sqlite3.Error as exc:
+            # A failed durable write must be visible and must not kill the
+            # collector callback. The next event's aggregate-ID jump, or the
+            # periodic REST reconciliation, will recover the missed trade.
+            with self._lock:
+                self.ingest_failures += 1
+                self.last_error = f"SQLite ingest failure: {type(exc).__name__}"
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             with self._lock:
                 self.last_error = f"Rejected aggTrade event: {exc}"
@@ -106,7 +115,7 @@ class AggregateTradeStream:
                 with self._lock:
                     self._app = app
                 app.run_forever(ping_interval=120, ping_timeout=30)
-            except (websocket.WebSocketException, OSError, RuntimeError, TypeError, ValueError) as exc:
+            except (websocket.WebSocketException, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
                 self._on_error(app, exc)
             finally:
                 with self._lock:
@@ -141,6 +150,7 @@ class AggregateTradeStream:
                 "symbols": len(self.symbols),
                 "ingested": self.ingested,
                 "duplicates": self.duplicates,
+                "ingest_failures": self.ingest_failures,
                 "last_error": self.last_error,
                 "reconciliation": "REQUIRED_BEFORE_SIGNAL_USE",
             }
