@@ -279,3 +279,26 @@ def test_string_close_position_true_is_accepted_from_binance(tmp_path):
     assert result[0]["status"] == "INITIAL_STOP_RETAINED"
     assert store.get("BTCUSDT")["stop_algo_id"] == 10
     assert client.closed == []
+
+
+
+def test_orphaned_position_cleanup_cancels_string_true_close_all_stop(tmp_path):
+    store = PositionStateStore(tmp_path / "state.sqlite3")
+    store.save(
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
+    )
+
+    class FlatAccountClient(FakeManagerClient):
+        def position_risk(self):
+            return []
+
+    client = FlatAccountClient(mark="100")
+    client.orders[0]["closePosition"] = "true"
+
+    result = PositionManager(store).monitor(client)
+
+    assert result == []
+    assert client.canceled == [{"symbol": "BTCUSDT", "algo_id": 10}]
+    assert client.orders == []
+    assert store.get("BTCUSDT") is None
