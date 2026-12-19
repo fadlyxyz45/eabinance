@@ -10,6 +10,8 @@ from eabinance.capacity import MAX_OPEN_POSITIONS, available_position_slots, cou
 from eabinance.client import BinanceDemoReadOnlyClient
 from eabinance.flow import InvalidCandleData, analyze_timeframe_flow, combine_order_flow
 from eabinance.market_memory import MarketBehaviorMemory
+from eabinance.transaction_delta import TransactionVolumeDelta
+from eabinance.transaction_flow import analyze_transaction_bars
 
 KLINE_LIMIT = 13  # 12 completed candles plus the currently forming candle.
 MAX_M5_CANDLE_AGE_MS = 600_000
@@ -40,6 +42,7 @@ def scan_market(
     *,
     min_delta_ratio: Decimal | str | float = Decimal("0.05"),
     memory: MarketBehaviorMemory | None = None,
+    transaction_delta: TransactionVolumeDelta | None = None,
 ) -> dict[str, Any]:
     """Scan every eligible symbol and rank aligned M5/M15 taker-flow candidates.
 
@@ -68,7 +71,33 @@ def scan_market(
     invalid_candle_symbols: list[str] = []
     market_memory_errors: list[str] = []
     stale_candle_symbols: list[str] = []
+    transaction_data_rejected: list[str] = []
     for symbol in symbols:
+        if transaction_delta is not None:
+            m5_bars = transaction_delta.aggregate(symbol, "5m", now_ms=server_time_ms)
+            m15_bars = transaction_delta.aggregate(symbol, "15m", now_ms=server_time_ms)
+            m5 = analyze_transaction_bars(m5_bars, "5m", min_delta_ratio=min_delta_ratio)
+            m15 = analyze_transaction_bars(m15_bars, "15m", min_delta_ratio=min_delta_ratio)
+            if m5 is None or m15 is None:
+                rejected += 1
+                transaction_data_rejected.append(symbol)
+                continue
+            signal = combine_order_flow(m5, m15)
+            if signal is None:
+                rejected += 1
+                continue
+            candidates.append({
+                "symbol": symbol,
+                "direction": signal["direction"],
+                "score": str(signal["score"]),
+                "m5_delta_ratio": str(signal["m5_delta_ratio"]),
+                "m15_delta_ratio": str(signal["m15_delta_ratio"]),
+                "m5_cvd_change": str(m5["cvd_change"]),
+                "m15_cvd_change": str(m15["cvd_change"]),
+                "signal_source": "RECONCILED_AGGTRADES",
+            })
+            continue
+
         m5_rows = client.klines(symbol, "5m", KLINE_LIMIT)
         m15_rows = client.klines(symbol, "15m", KLINE_LIMIT)
         if len(m5_rows) < KLINE_LIMIT or len(m15_rows) < KLINE_LIMIT:
@@ -139,6 +168,8 @@ def scan_market(
         "signals_rejected_or_unaligned": rejected,
         "invalid_candle_symbols": invalid_candle_symbols,
         "stale_candle_symbols": stale_candle_symbols,
+        "transaction_data_rejected": transaction_data_rejected,
+        "signal_source": "RECONCILED_AGGTRADES" if transaction_delta is not None else "KLINE_ESTIMATE_LEGACY",
         "market_memory_errors": market_memory_errors,
         "open_positions": count_open_positions(positions),
         "max_open_positions": MAX_OPEN_POSITIONS,
