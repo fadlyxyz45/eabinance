@@ -331,8 +331,8 @@ def test_entry_price_precision_difference_preserves_same_position_identity(tmp_p
 def test_material_entry_price_change_still_rejects_stale_state(tmp_path):
     store = PositionStateStore(tmp_path / "state.sqlite3")
     store.save(
-        symbol="BTCUSDT", direction="LONG", entry_price=Decimal("100"),
-        best_price=Decimal("100"), stop_algo_id=10, stop_price=Decimal("95"),
+        symbol="BTCUSDT", direction="LONG", entry_price=Decimal(100),
+        best_price=Decimal(100), stop_algo_id=10, stop_price=Decimal(95),
     )
 
     class ChangedEntryClient(FakeManagerClient):
