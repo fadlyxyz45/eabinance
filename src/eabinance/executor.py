@@ -275,9 +275,14 @@ def execute_candidate(
         try:
             _emergency_close(client, symbol)
         except Exception as close_exc:
+            if isinstance(close_exc, (ExecutionError, BinanceAPIError)):
+                close_detail = str(close_exc)
+            else:
+                close_detail = f"cause_type={type(close_exc).__name__}"
             raise ExecutionError(
                 f"{symbol} post-fill protection failed and emergency close also failed; "
-                f"protective-order cleanup errors={cleanup_errors}. "
+                f"protective-order cleanup errors={cleanup_errors}; "
+                f"emergency_close_failure={close_detail}. "
                 "Position may remain unprotected; immediate manual intervention required."
             ) from close_exc
         # Preserve sanitized Binance API diagnostics so a Demo rejection can be
