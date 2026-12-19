@@ -286,12 +286,22 @@ class TransactionVolumeDelta:
                 or min_time is None or min_time < from_ms or max_time > through_ms
             ):
                 raise ValueError("bounded reconciliation does not prove a contiguous stored ID range")
+            # A bounded REST snapshot can narrow a legacy gap to the
+            # period before the certified window, but cannot erase it: its
+            # original missing-ID range has no trustworthy time boundaries.
+            db.execute(
+                """UPDATE unresolved_gap
+                   SET end_time_ms=?
+                   WHERE symbol=? AND start_time_ms=0
+                     AND end_time_ms=9223372036854775807
+                     AND ? > 0""",
+                (from_ms - 1, symbol, from_ms),
+            )
+            # Remove only bounded gaps fully contained in the verified window.
             db.execute(
                 """DELETE FROM unresolved_gap
-                   WHERE symbol=? AND (
-                       (start_time_ms=0 AND end_time_ms=9223372036854775807)
-                       OR (start_time_ms>=? AND end_time_ms<=?)
-                   )""",
+                   WHERE symbol=? AND start_time_ms>0
+                     AND start_time_ms>=? AND end_time_ms<=?""",
                 (symbol, from_ms, through_ms),
             )
             remaining_gaps = db.execute(
