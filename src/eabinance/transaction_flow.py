@@ -56,14 +56,39 @@ def analyze_transaction_bars(
     ):
         return None
 
-    buy = sum((_number(bar["taker_buy_base"], "taker_buy_base") for bar in selected), Decimal(0))
-    sell = sum((_number(bar["taker_sell_base"], "taker_sell_base") for bar in selected), Decimal(0))
-    if buy < 0 or sell < 0 or buy + sell <= 0:
+    try:
+        buy_values = [
+            _number(bar["taker_buy_base"], "taker_buy_base") for bar in selected
+        ]
+        sell_values = [
+            _number(bar["taker_sell_base"], "taker_sell_base") for bar in selected
+        ]
+        cvd_values = [_number(bar["cvd_base"], "cvd_base") for bar in selected]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(value < 0 for value in (*buy_values, *sell_values)):
+        return None
+    buy = sum(buy_values, Decimal(0))
+    sell = sum(sell_values, Decimal(0))
+    if buy + sell <= 0:
+        return None
+    bar_deltas = [
+        bar_buy - bar_sell for bar_buy, bar_sell in zip(buy_values, sell_values, strict=True)
+    ]
+    # CVD at each row is the cumulative value at that candle's close. The
+    # difference between consecutive closes must equal the preceding candle's
+    # taker delta; otherwise the series is internally inconsistent.
+    if any(
+        current_cvd - previous_cvd != previous_delta
+        for previous_cvd, current_cvd, previous_delta in zip(
+            cvd_values, cvd_values[1:], bar_deltas, strict=False
+        )
+    ):
         return None
     delta = buy - sell
     ratio = delta / (buy + sell)
-    cvd_values = [_number(bar["cvd_base"], "cvd_base") for bar in selected]
-    cvd_change = cvd_values[-1] - cvd_values[0]
+    # Include the first selected candle: CVD[-1]-CVD[0] alone omits its delta.
+    cvd_change = cvd_values[-1] - cvd_values[0] + bar_deltas[0]
     direction = "NEUTRAL"
     if ratio >= threshold and cvd_change > 0:
         direction = "LONG"
