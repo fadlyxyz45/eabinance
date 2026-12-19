@@ -116,7 +116,8 @@ def main() -> int:
                     )
                     if transaction_signals_only:
                         report["execution_results"] = execute_candidates(
-                            client, report["ranked_candidates"]
+                            client, report["ranked_candidates"],
+                            transaction_delta=transaction_store,
                         )
                         report["execution"] = "ATTEMPTED - DEMO MARKET EXECUTOR"
                     else:
